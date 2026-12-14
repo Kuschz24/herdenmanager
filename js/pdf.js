@@ -22,13 +22,13 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
     body: cows.map(c => {
       const k = currentCalf(c);
       const st = stateOf(c);
-      const tr = st.status === 'traechtig' ? 'ja' : st.status === 'belegt' ? 'belegt' : 'nein';
+      const tr = (st.status === 'traechtig' ? 'ja' : st.status === 'belegt' ? 'belegt' : 'nein') + (c.keineBelegung ? ', nicht mehr belegen' : '');
       const wz = wartezeit(c.id);
       return [shortOm(c.om), c.name || '', ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
         k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–',
         tr, st.expectedCalving ? sollCell(st) : '',
-        (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
+        (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)}  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
     }),
     headStyles: head,
     styles: { fontSize: 8.5, cellPadding: 1.5 },
@@ -40,12 +40,13 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
   doc.text('Kälber', 14, y);
   doc.autoTable({
     startY: y + 2,
-    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter / Amme', 'Nächster Termin']],
+    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter / Amme', 'Schlachtung', 'Nächster Termin']],
     body: calves.map(k => {
       const m = k.damId ? byId[k.damId] : null;
       const wz = wartezeit(k.id);
       return [shortOm(k.om), k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
         (m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–')) + (k.damType === 'amme' ? ' (Amme)' : ''),
+        k.schlachtDatum ? fmtDate(k.schlachtDatum) : '',
         (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(k.id)];
     }),
     headStyles: head,
