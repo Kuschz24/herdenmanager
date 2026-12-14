@@ -83,3 +83,22 @@ export function animalLabel(a) {
 export function sexText(s) {
   return s === 'M' ? 'männlich' : s === 'W' ? 'weiblich' : '';
 }
+
+// Datum + Tage (ISO)
+export function addDays(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + Math.round(n));
+  return isoOf(d);
+}
+
+// Kurzes Datum für Listen: "20.12."
+export function fmtShort(iso) {
+  if (!iso) return '';
+  const [, m, d] = iso.split('-');
+  return `${d}.${m}.`;
+}
+
+const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+export function weekday(iso) {
+  return WT[new Date(iso + 'T00:00:00').getDay()];
+}

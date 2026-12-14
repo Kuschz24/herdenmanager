@@ -15,7 +15,15 @@ Offline-App fürs Handy (Android) für die Mutterkuhhaltung: Tierkartei, AMA-Imp
 - Datensicherung als Datei (Teilen an Google Drive oder pCloud, oder Download für den PC), Erinnerung alle 7 Tage, Zurückspielen
 - „Zuletzt erfasst“ auf der Startseite (Anzahl einstellbar)
 
-Geplant: Etappe 2 Fruchtbarkeit und Erinnerungen, Etappe 3 Schlachtplanung und Archiv-Export, Etappe 4 Futter und Exporte.
+## Stand: Etappe 2
+
+- Ereignisse je Tier: Brunst (nicht genutzt, auch von smaXtec per Hand übernommen), Belegung, Trächtigkeitsuntersuchung, Kalbung (Kalb gleich anlegen), Behandlung mit Wartezeit, Kastration, eigene Termine
+- Fruchtbarkeit je Kuh: Stand (nicht belegt, belegt, trächtig, leer), erwartete Kalbung, Zieltag Belegung, nächste Brunst, Zwischenkalbezeit, Belegungen je Trächtigkeit
+- Termine: automatisch aus den Ereignissen, Reiter „Termine“ (heute, morgen, 7 und 30 Tage) mit PDF, Hinweis auf der Startseite
+- Kalbeliste mit PDF, Wartezeit-Sperre beim Tier, Tierliste-PDF mit trächtig und erwarteter Kalbung
+- Alle Abstände unter Mehr → Einstellungen, Brunstintervall und Trächtigkeitsdauer auch je Kuh
+
+Geplant: Etappe 3 Schlachtplanung und Archiv-Export, Etappe 4 Futter und Exporte.
 
 ## Technik
 

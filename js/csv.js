@@ -83,3 +83,35 @@ export function parseAmaCsv(text) {
   }
   return { rows, problems, header };
 }
+
+// RDV-Liste (Spalten z. B. "Geb-Dat";"Datum letz. Kalbung";"Datum letz. Bel.";"Laktation";"Lebensnummer";"Name";"Sollkalbedatum")
+export function isRdvCsv(text) {
+  const first = norm((text.split(/\r?\n/)[0] || ''));
+  return first.includes('letzbel') || first.includes('sollkalbe');
+}
+
+export function parseRdvCsv(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim() !== '');
+  const first = lines[0];
+  const delim = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const header = splitLine(first, delim);
+  const col = {
+    om: findCol(header, ['lebensnummer', 'ohrmarke']),
+    name: findCol(header, ['name']),
+    kalbung: findCol(header, ['letzkalb']),
+    bel: findCol(header, ['letzbel']),
+    lakt: findCol(header, ['laktation']),
+    soll: findCol(header, ['sollkalbe'])
+  };
+  if (col.om < 0) throw new Error('Keine Spalte „Lebensnummer“ gefunden.');
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const f = splitLine(lines[i], delim);
+    const get = k => (col[k] >= 0 ? (f[col[k]] || '').trim() : '');
+    const om = normOm(get('om'));
+    if (!/^[A-Z]{2}\d{6,}$/.test(om)) continue;
+    rows.push({ om, name: get('name'), kalbung: parseDate(get('kalbung')), bel: parseDate(get('bel')),
+      lakt: Number(get('lakt')) || 0, soll: parseDate(get('soll')) });
+  }
+  return { rows };
+}

@@ -181,3 +181,23 @@ a { color: var(--green); }
 .strip-item { width: 100%; text-align: left; background: var(--warn-bg); color: var(--warn); border: 1px solid #f0d58a;
   border-radius: 10px; padding: 8px 12px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
 .chip b { margin-left: 4px; }
+
+/* Etappe 2 */
+.b-bel { background: #e3ecfa; color: #1f4f99; }
+.b-stop { background: #fde2e0; color: var(--red); }
+.card.stop { background: #fde2e0; border: 1px solid #f1aaa4; color: var(--red); }
+.ev-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+.ev-btns .btn { min-height: 52px; padding: 6px 4px; font-size: 15px; flex-direction: column; gap: 0; }
+.btn-link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; padding: 10px 0 0; text-align: left; cursor: pointer; }
+.seg-text button { font-size: 17px; }
+.calf-new { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.calf-new legend { color: var(--green-d); font-weight: 700; padding: 0 4px; }
+.earlier { background: #f8f6ef; border-radius: 10px; padding: 6px 12px; }
+.earlier summary { color: var(--green-d); font-weight: 600; cursor: pointer; padding: 4px 0; }
+h3.sec { margin: 16px 4px 6px; }
+.strip-termin { background: #e1f0e3; color: var(--green-d); border-color: #b9dcbf; text-decoration: none; display: block; }
+.nav a { font-size: 12px; }
+.row-main .pre.small { display: block; color: var(--text); margin-top: 2px; }
+.soll-ok { color: var(--ok); }
+.soll-open { color: var(--red); }
+.ev-failed b { text-decoration: line-through; color: var(--muted); }

@@ -1,11 +1,13 @@
 // Herdenmanager – Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
+// Etappe 2: Fruchtbarkeit (Brunst, Belegung, TU, Kalbung, ZKZ), Behandlungen mit Wartezeit, Kastration, Termine
 import * as db from './db.js';
-import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate } from './util.js';
-import { decodeBytes, parseAmaCsv } from './csv.js';
-import { buildTierlistePdf } from './pdf.js';
+import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday } from './util.js';
+import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv } from './csv.js';
+import { buildTierlistePdf, buildTablePdf } from './pdf.js';
+import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.2.2';
+export const APP_VERSION = '2.0.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -16,14 +18,22 @@ const ROLLEN = { kuh: 'Kuh', kalb: 'Kalb', sonstige: 'Sonstiges Tier' };
 
 let animals = [];
 let byId = {};
+let events = [];
+let settings = { ...DEFAULTS };
+let doneTermine = {};
+let termRange = 'heute';
 let listFilter = { text: '', role: 'alle', order: 'alt' };
 let archFilter = { text: '', von: '', bis: '', kuh: '', order: 'neu' };
 let importState = null;
+let rdvState = null;
 
 // ---------- Daten ----------
 async function reload() {
   animals = await db.getAll('animals');
   byId = Object.fromEntries(animals.map(a => [a.id, a]));
+  events = await db.getAll('events');
+  settings = { ...DEFAULTS, ...(await db.getMeta('repro', {})) };
+  doneTermine = await db.getMeta('termineErledigt', {});
 }
 
 const active = () => animals.filter(a => a.status !== 'archiv');
@@ -174,10 +184,11 @@ function route() {
   closeAllModals();
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === (name === 'tier' || name === 'start' ? 'tiere' : name)));
+  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' ? 'termine' : name;
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
-    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen };
+    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
@@ -201,6 +212,13 @@ async function fillStrip() {
   const el = $('#strip');
   if (!el) return;
   const items = [];
+  const { overdue, list } = termineInRange(buildTermine(animals, events, settings), doneTermine, 'heute');
+  if (overdue.length || list.length) {
+    const parts = [];
+    if (list.length) parts.push(`${list.length} ${list.length === 1 ? 'Termin' : 'Termine'} heute`);
+    if (overdue.length) parts.push(`${overdue.length} überfällig`);
+    items.push(`<a class="strip-item strip-termin" href="#/termine">📅 ${parts.join(' · ')} ›</a>`);
+  }
   if (animals.length) {
     const days = await db.getMeta('backupDays', 7);
     const last = await lastBackup();
@@ -250,12 +268,13 @@ async function recentEntries(limit) {
   return out;
 }
 
-const KIND_ICON = { tier: '🐄', notiz: '📝', foto: '📷', import: '📥', abgang: '📦' };
+const KIND_ICON = { tier: '🐄', notiz: '📝', foto: '📷', import: '📥', abgang: '📦', ereignis: '📅' };
 
 function recentHtml(j) {
   const a = j.animalId ? byId[j.animalId] : null;
   let text = j.label;
   if (j.kind === 'notiz' && j.ref) text = `Notiz: ${j.ref.text.slice(0, 60)}${j.ref.text.length > 60 ? '…' : ''}`;
+  if (j.kind === 'ereignis' && j.ref) text = `${eventTitle(j.ref)} · ${fmtDate(j.ref.date)}`;
   return `<button class="row" data-j="${esc(j.id)}">
     <span class="row-icon">${KIND_ICON[j.kind] || '•'}</span>
     <span class="row-main"><b>${esc(a ? (a.name || shortOm(a.om)) : text)}</b>
@@ -267,6 +286,7 @@ async function openRecent(j) {
   if (!j) return;
   if (j.refStore === 'notes') return editNote(j.ref, () => route());
   if (j.refStore === 'photos') return showPhoto(j.ref, () => route());
+  if (j.refStore === 'events') return editEvent(j.ref, () => route());
   if (j.animalId) { location.hash = '#/tier/' + encodeURIComponent(j.animalId); return; }
   if (j.kind === 'import') location.hash = '#/tiere';
 }
@@ -279,6 +299,7 @@ function animalRow(a) {
   if (a.role === 'kuh') {
     if (a.birth) sub.push(ageText(a.birth, ageAt));
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
+    if (a.status !== 'archiv') sub.push(cowStatusBadge(a));
   } else if (a.role === 'kalb') {
     // Mutter/Amme stehen im Datenblatt; in der Übersicht nur das Schild „Ammenkalb“
     sub.push(ageText(a.birth, ageAt));
@@ -286,6 +307,10 @@ function animalRow(a) {
     sub.push(ageText(a.birth, ageAt));
   }
   if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
+  else {
+    const wz = wartezeitBis(a.id, events);
+    if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
+  }
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
     <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}${a.role === 'kalb' && a.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}
@@ -458,8 +483,10 @@ async function viewTier(id) {
       ${a.notiz ? `<p class="pre note-box">${esc(a.notiz)}</p>` : ''}
       <button class="btn btn-block" id="edit">${isLocked(a) ? 'Name, Vater, Notiz ändern' : 'Stammdaten ändern'}</button>
     </div>
+    ${a.status === 'archiv' ? '' : reproHtml(a)}
     ${zitzen}
     ${family}
+    ${eventsCardHtml(a)}
     <div class="card"><h3>Notizen</h3>
       <button class="btn btn-primary btn-block" id="add-note">＋ Notiz</button>
       <div class="list">${notes.map(n => `<button class="row" data-note="${esc(n.id)}"><span class="row-main">
@@ -512,6 +539,7 @@ async function viewTier(id) {
     viewTier(id);
   });
   $('#delete').addEventListener('click', () => deleteAnimal(a));
+  bindRepro(a);
 }
 
 // Kuh: geborene Kälber gesamt (vor dem Zugang + bei mir), Zwillingsgeburten
@@ -696,6 +724,7 @@ async function deleteAnimal(a) {
   if (!await confirmDlg(`${a.name || a.om} mit allen Notizen und Fotos endgültig löschen? Das geht nicht rückgängig. Für geschlachtete oder verkaufte Tiere besser „Abgang eintragen“ verwenden.`, 'Endgültig löschen', true)) return;
   for (const n of await db.byIndex('notes', 'animalId', a.id)) await db.del('notes', n.id);
   for (const p of await db.byIndex('photos', 'animalId', a.id)) await db.del('photos', p.id);
+  for (const e of await db.byIndex('events', 'animalId', a.id)) await db.del('events', e.id);
   for (const k of animals.filter(x => x.damId === a.id)) { k.damId = ''; await db.put('animals', k); }
   await db.del('animals', a.id);
   await reload();
@@ -801,10 +830,11 @@ async function viewMehr() {
       <a class="row" href="#/import"><span class="row-icon">📥</span><span class="row-main"><b>AMA-Tierliste importieren</b><small>CSV aus eAMA einlesen oder abgleichen</small></span><span class="row-go">›</span></a>
       <button class="row" id="pdf"><span class="row-icon">📄</span><span class="row-main"><b>Tierliste als PDF</b><small>tagesaktuell, zum Drucken oder Teilen</small></span><span class="row-go">›</span></button>
       <a class="row" href="#/sicherung"><span class="row-icon">💾</span><span class="row-main"><b>Datensicherung</b><small>${last ? 'Letzte Sicherung: ' + fmtDateTime(last) : 'Noch keine Sicherung'}</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/kalbeliste"><span class="row-icon">🐣</span><span class="row-main"><b>Kalbeliste und Fruchtbarkeit</b><small>erwartete Kalbungen, Zwischenkalbezeit je Kuh</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/archiv"><span class="row-icon">📦</span><span class="row-main"><b>Archiv</b><small>abgegangene Tiere</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/einstellungen"><span class="row-icon">⚙️</span><span class="row-main"><b>Einstellungen</b></span><span class="row-go">›</span></a>
     </div>
-    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 1. Alle Daten liegen nur auf diesem Handy.</p>`;
+    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 2. Alle Daten liegen nur auf diesem Handy.</p>`;
   $('#pdf').addEventListener('click', makePdf);
 }
 
@@ -815,7 +845,9 @@ async function makePdf() {
     cows: cowsActive(),
     calves: sortAnimals(act.filter(a => a.role === 'kalb')).sort((a, b) => (b.birth || '').localeCompare(a.birth || '')),
     others: sortAnimals(act.filter(a => a.role !== 'kuh' && a.role !== 'kalb')),
-    byId, currentCalf
+    byId, currentCalf,
+    stateOf, sollCell, wartezeit: id => wartezeitBis(id, events),
+    nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
   const r = await shareOrDownload(file, 'Tierliste');
@@ -872,7 +904,7 @@ async function askRestore(file) {
     if (data.integrity === 'changed' && !await confirmDlg('Achtung: Diese Sicherungsdatei wurde nach dem Erstellen verändert, zum Beispiel beim Öffnen in einem Textprogramm oder beim Übertragen. Die Daten könnten fehlerhaft sein. Nimm lieber eine andere Sicherung. Trotzdem fortfahren?', 'Trotzdem fortfahren', true)) return;
     const check = data.integrity === 'ok' ? 'Die Prüfung ist in Ordnung, die Datei ist unverändert.'
       : data.integrity === 'none' ? 'Ältere Sicherung ohne Prüfsumme, sie kann nicht geprüft werden.' : 'Die Datei wurde verändert.';
-    if (!await confirmDlg(`Sicherung vom ${fmtDateTime(Date.parse(data.created))} zurückspielen? Sie enthält ${c.animals} Tiere, ${c.notes} Notizen und ${c.photos} Fotos. ${check} Alle Daten auf diesem Handy werden ersetzt.`, 'Zurückspielen', true)) return;
+    if (!await confirmDlg(`Sicherung vom ${fmtDateTime(Date.parse(data.created))} zurückspielen? Sie enthält ${c.animals} Tiere, ${c.events || 0} Ereignisse, ${c.notes} Notizen und ${c.photos} Fotos. ${check} Alle Daten auf diesem Handy werden ersetzt.`, 'Zurückspielen', true)) return;
     await restoreBackup(data);
     await reload();
     toast('Sicherung zurückgespielt');
@@ -884,6 +916,16 @@ async function askRestore(file) {
 }
 
 // ---------- Einstellungen ----------
+const REPRO_FIELDS = [
+  ['tragezeit', 'Trächtigkeitsdauer (Tage)', 270, 300],
+  ['tuTage', 'Trächtigkeitsuntersuchung … Tage nach Belegung (frühestens 30)', 30, 120],
+  ['kalbVorwarnung', 'Vorwarnung Kalbung … Tage vorher', 1, 60],
+  ['brunstIntervall', 'Brunstintervall (Tage)', 15, 30],
+  ['brunstVorlauf', 'Erinnerung … Tage vor erwarteter Brunst', 0, 7],
+  ['belegAb', 'Belegung frühestens ab Tag … nach Kalbung', 20, 120],
+  ['zielZkz', 'Ziel-Zwischenkalbezeit (Tage)', 330, 450],
+  ['kastrationTage', 'Erinnerung Kastration (männliche Kälber) im Alter von … Tagen', 0, 365]
+];
 async function viewEinstellungen() {
   setTitle('Einstellungen');
   const count = await db.getMeta('recentCount', 5);
@@ -895,6 +937,9 @@ async function viewEinstellungen() {
     <form class="form card" id="sf">
       <label>Anzahl Einträge bei „Zuletzt erfasst“<input type="number" name="recentCount" min="1" max="50" value="${count}"></label>
       <label>Erinnerung an Datensicherung alle … Tage<input type="number" name="backupDays" min="1" max="60" value="${days}"></label>
+      <h3>Fruchtbarkeit und Termine</h3>
+      ${REPRO_FIELDS.map(([k, l, min, max]) => `<label>${l}<input type="number" name="r_${k}" min="${min}" max="${max}" inputmode="numeric" value="${settings[k]}"></label>`).join('')}
+      <p class="muted small">Brunstintervall und Trächtigkeitsdauer lassen sich bei jeder Kuh abweichend einstellen (Karteikarte → Fruchtbarkeit).</p>
       <button class="btn btn-primary btn-block">Speichern</button>
     </form>
     <div class="card"><h3>Speicher</h3>
@@ -906,7 +951,12 @@ async function viewEinstellungen() {
     const f = new FormData(e.target);
     await db.setMeta('recentCount', Math.max(1, Math.min(50, Number(f.get('recentCount')) || 5)));
     await db.setMeta('backupDays', Math.max(1, Math.min(60, Number(f.get('backupDays')) || 7)));
+    const r = {};
+    REPRO_FIELDS.forEach(([k, , min, max]) => { r[k] = Math.max(min, Math.min(max, Number(f.get('r_' + k)) || DEFAULTS[k])); });
+    await db.setMeta('repro', r);
+    await reload();
     toast('Einstellungen gespeichert');
+    viewEinstellungen();
   });
 }
 
@@ -960,6 +1010,7 @@ function cowsForImport(st) {
 
 function viewImport() {
   setTitle('AMA-Import');
+  if (rdvState) { drawRdvPreview(); return; }
   if (!importState) {
     main().innerHTML = `
       <a class="back" href="#/mehr">‹ Mehr</a>
@@ -970,6 +1021,7 @@ function viewImport() {
           <li>Hier auf „Datei auswählen“ tippen und die CSV-Datei wählen (meist im Ordner Downloads). Oder in der Dateien-App die Datei über „Teilen“ an den Herdenmanager schicken.</li>
           <li>Die Vorschau prüfen und mit „Übernehmen“ bestätigen.</li>
         </ol>
+        <p class="small">Hier lässt sich auch die <b>RDV-Liste</b> mit letzter Kalbung, letzter Belegung und Sollkalbedatum einlesen. Die App erkennt sie selbst.</p>
         <button class="btn btn-primary btn-block" id="pick">Datei auswählen</button>
         <p class="muted small">Der Import ergänzt nur. Eigene Eingaben wie Namen, Notizen, Fotos oder Mutter-Zuordnungen werden nie still überschrieben.</p>
       </div>`;
@@ -986,6 +1038,14 @@ async function loadImportFile(file) {
   try {
     const text = decodeBytes(await file.arrayBuffer());
     if (/^\s*\{/.test(text) && text.includes('herdenmanager-sicherung')) { await askRestore(file); return; }
+    if (isRdvCsv(text)) {
+      rdvState = buildRdvState(parseRdvCsv(text));
+      rdvState.fileName = file.name;
+      importState = null;
+      location.hash = '#/import';
+      drawRdvPreview();
+      return;
+    }
     const parsed = parseAmaCsv(text);
     if (!parsed.rows.length) throw new Error('In der Datei wurden keine Tiere gefunden.');
     importState = buildImportState(parsed);
@@ -1115,6 +1175,73 @@ async function applyImport() {
   location.hash = '#/tiere';
 }
 
+// ---------- RDV-Liste: letzte Kalbung, letzte Belegung, Sollkalbedatum ----------
+function buildRdvState(parsed) {
+  const byOm = Object.fromEntries(active().map(a => [a.om, a]));
+  const cows = [];
+  const skipped = [];
+  for (const r of parsed.rows) {
+    const a = byOm[r.om];
+    if (!a) { skipped.push(`${r.name || shortOm(r.om)} (nicht im Bestand)`); continue; }
+    if (a.role !== 'kuh') continue; // Kälber stehen ohne Fruchtbarkeitsdaten in der Liste
+    const evs = eventsOf(events, a.id);
+    const calvs = calvingDates(a, animals, evs);
+    const adds = [];
+    const updates = [];
+    if (r.kalbung && !calvs.some(d => Math.abs(daysBetween(d, r.kalbung)) <= 3)) {
+      adds.push({ type: 'kalbung', date: r.kalbung, quelle: 'rdv' });
+    }
+    const belNow = r.bel && (!r.kalbung || r.bel > r.kalbung);
+    if (belNow) {
+      const ex = evs.find(e => e.type === 'belegung' && e.date === r.bel);
+      if (!ex) adds.push({ type: 'belegung', date: r.bel, quelle: 'rdv', sollKalbung: r.soll || '' });
+      else if ((ex.sollKalbung || '') !== (r.soll || '')) updates.push({ ...ex, sollKalbung: r.soll || '' });
+    }
+    const text = [];
+    adds.forEach(e => text.push(`${e.type === 'kalbung' ? 'Kalbung' : 'Belegung'} ${fmtDate(e.date)}`));
+    updates.forEach(e => text.push(`Sollkalbedatum zur Belegung ${fmtDate(e.date)}`));
+    const soll = belNow && r.soll ? `belegt, Soll-Kalbedatum ${fmtDate(r.soll)} (rot bis zur positiven TU)` : belNow ? 'belegt, TU offen' : 'nicht belegt';
+    cows.push({ a, r, adds, updates, text, soll, take: adds.length + updates.length > 0 });
+  }
+  return { cows, skipped };
+}
+
+function drawRdvPreview() {
+  const st = rdvState;
+  setTitle('RDV-Liste');
+  const changed = st.cows.filter(c => c.adds.length || c.updates.length);
+  const same = st.cows.filter(c => !c.adds.length && !c.updates.length);
+  main().innerHTML = `
+    <div class="card"><p><b>${esc(st.fileName || 'RDV-Liste')}</b>: ${st.cows.length} Kühe erkannt.</p>
+      <p>${changed.length} mit neuen Daten · ${same.length} schon aktuell</p></div>
+    ${changed.length ? `<h2>Wird übernommen</h2>${changed.map(c => `<div class="imp">
+      <label class="check"><input type="checkbox" data-rdv="${st.cows.indexOf(c)}" ${c.take ? 'checked' : ''}>
+      <span><b>${esc(c.a.name || '')}</b> ${omHtml(c.a.om)}<small>${esc(c.text.join(' · '))}<br>Danach: ${esc(c.soll)}</small></span></label></div>`).join('')}` : ''}
+    ${same.length ? `<p class="muted small">Schon aktuell: ${same.map(c => esc(c.a.name || shortOm(c.a.om))).join(', ')}</p>` : ''}
+    ${st.skipped.length ? `<p class="muted small">Nicht übernommen: ${st.skipped.map(esc).join(', ')}</p>` : ''}
+    <p class="muted small">Das Sollkalbedatum aus RDV übernimmt die App als erwartete Kalbung. Es bleibt rot, bis du bei der Kuh eine positive TU einträgst, dann wird es grün.</p>
+    <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply" ${changed.length ? '' : 'disabled'}>Übernehmen</button></div>`;
+  $$('[data-rdv]').forEach(c => c.addEventListener('change', () => { st.cows[c.dataset.rdv].take = c.checked; }));
+  $('#cancel').addEventListener('click', () => { rdvState = null; location.hash = '#/mehr'; });
+  $('#apply').addEventListener('click', async () => {
+    const now = Date.now();
+    const out = [];
+    let n = 0;
+    for (const c of st.cows.filter(x => x.take)) {
+      c.adds.forEach(e => out.push({ ...e, id: db.newId(), animalId: c.a.id, note: '', created: now, updated: now }));
+      c.updates.forEach(e => out.push({ ...e, updated: now }));
+      n++;
+    }
+    await db.putMany('events', out);
+    const label = `RDV-Liste: ${n} Kühe, ${out.length} Einträge`;
+    await db.journal('import', null, null, null, label);
+    await reload();
+    rdvState = null;
+    toast(label);
+    location.hash = '#/kalbeliste';
+  });
+}
+
 // Datei, die über "Teilen" an die App geschickt wurde
 async function checkSharedFile() {
   if (!location.search.includes('shared=1') || !('caches' in window)) return;
@@ -1130,6 +1257,434 @@ async function checkSharedFile() {
   } catch (e) {
     toast('Geteilte Datei konnte nicht gelesen werden');
   }
+}
+
+// ==================== Etappe 2: Fruchtbarkeit, Behandlungen, Termine ====================
+
+function stateOf(cow) {
+  return cowState(cow, animals, events, settings);
+}
+
+function cowStatusBadge(cow) {
+  const st = stateOf(cow);
+  // Soll-Kalbedatum: rot bis zur positiven TU, danach grün
+  if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
+  if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
+  if (st.negTu) return badge('TU negativ – neu belegen', 'b-warn');
+  if (st.dpp !== null) return badge(`nicht belegt · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
+  return '';
+}
+
+function sollHtml(st) {
+  return `<b class="${st.status === 'traechtig' ? 'soll-ok' : 'soll-open'}">${fmtDate(st.expectedCalving)}</b>`;
+}
+
+function eventTitle(e) {
+  switch (e.type) {
+    case 'brunst': return `Brunst nicht genutzt${e.quelle === 'smaxtec' ? ' (smaXtec)' : ''}`;
+    case 'belegung': return `Belegung${e.stier ? ': ' + e.stier : ''}${e.sollKalbung ? ' · Soll-Kalbung ' + fmtShort(e.sollKalbung) : ''}`;
+    case 'tu': return e.result === 'negativ' ? 'TU negativ – leer' : 'TU positiv – trächtig';
+    case 'kalbung': return `Kalbung${e.verlauf ? ' · ' + e.verlauf : ''}`;
+    case 'behandlung': return `${e.art || 'Behandlung'}${e.mittel ? ': ' + e.mittel : ''}${Number(e.wartezeit) > 0 ? ` · Wartezeit ${e.wartezeit} T.` : ''}`;
+    case 'kastration': return `Kastration${e.methode ? ' · ' + e.methode : ''}`;
+    case 'termin': return e.text || 'Termin';
+    default: return e.type;
+  }
+}
+
+function eventRowHtml(e, failed) {
+  const t = EVENT_TYPES[e.type] || {};
+  return `<button class="row ${failed ? 'ev-failed' : ''}" data-ev="${esc(e.id)}"><span class="row-icon">${t.icon || '•'}</span>
+    <span class="row-main"><b>${esc(eventTitle(e))}</b>${failed ? ' ' + badge('gescheitert', 'b-arch') : ''}<small>${fmtDate(e.date)}${e.uhrzeit ? ' ' + esc(e.uhrzeit) : ''}${e.betrag ? ` · ${esc(e.betrag)} €` : ''}${e.quelle === 'rdv' ? ' · aus RDV-Liste' : ''}</small>
+    ${e.note ? `<span class="pre small">${esc(e.note)}</span>` : ''}</span><span class="row-go">›</span></button>`;
+}
+
+// Karteikarte: Wartezeit-Sperre und Fruchtbarkeit
+function reproHtml(a) {
+  let html = '';
+  const wz = wartezeitBis(a.id, events);
+  if (wz) html += `<div class="card stop"><b>⛔ Wartezeit bis ${fmtDate(wz)}</b><p class="small">In dieser Zeit nicht schlachten. Noch ${daysBetween(todayIso(), wz)} Tage.</p></div>`;
+  if (a.role === 'kuh') {
+    const st = stateOf(a);
+    const facts = [];
+    facts.push(['Stand', `<b>${STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
+    if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
+    if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
+    if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);
+    if (st.status === 'offen' && st.zielDate) {
+      const diff = daysBetween(todayIso(), st.zielDate);
+      facts.push(['Belegung', `ab ${fmtDate(st.belegAbDate)}, Zieltag ${fmtDate(st.zielDate)} <span class="${diff < 0 ? 'warn-text' : 'muted'}">(${diff >= 0 ? 'in ' + diff : Math.abs(diff) + ' Tage vorbei,'} ${diff >= 0 ? 'Tagen' : 'ZKZ wird länger'})</span>`]);
+    }
+    if (st.nextBrunst) facts.push([st.status === 'belegt' ? 'Umrindern möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
+    if (st.zkzLast !== null) facts.push(['Zwischenkalbezeit', `zuletzt ${st.zkzLast} Tage${st.zkz.length > 1 ? `, Ø ${st.zkzAvg} Tage (${st.zkz.length}×)` : ''}`]);
+    if (st.versucheAvg !== null) facts.push(['Belegungen je Trächtigkeit', `Ø ${st.versucheAvg.toFixed(1).replace('.', ',')}`]);
+    if (st.fruchtbBehGesamt) facts.push(['Fruchtbarkeitsbehandlungen', `${st.fruchtbBehZyklus} seit Kalbung, ${st.fruchtbBehGesamt} gesamt`]);
+    const own = [];
+    if (a.brunstIntervall) own.push(`Brunstintervall ${a.brunstIntervall} Tage`);
+    if (a.tragezeit) own.push(`Trächtigkeit ${a.tragezeit} Tage`);
+    html += `<div class="card"><h3>Fruchtbarkeit</h3>
+      <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+      <div class="ev-btns">
+        <button class="btn" data-new="brunst">💗 Brunst</button>
+        <button class="btn" data-new="belegung">💉 Belegung</button>
+        <button class="btn" data-new="tu">🔍 TU</button>
+        <button class="btn" data-new="kalbung">🐣 Kalbung</button>
+        <button class="btn" data-new="behandlung">🩺 Behandlung</button>
+        <button class="btn" data-new="termin">📌 Termin</button>
+      </div>
+      <button class="btn-link" id="cow-own">⚙ Werte für diese Kuh${own.length ? ': ' + esc(own.join(', ')) : ' (Standard)'}</button></div>`;
+  } else {
+    const kastr = a.role === 'kalb' && a.sex === 'M';
+    html += `<div class="card"><h3>Eintragen</h3><div class="ev-btns">
+      <button class="btn" data-new="behandlung">🩺 Behandlung</button>
+      ${kastr ? '<button class="btn" data-new="kastration">✂️ Kastration</button>' : ''}
+      <button class="btn" data-new="termin">📌 Termin</button></div>
+      ${kastr && !events.some(e => e.animalId === a.id && e.type === 'kastration') ? `<label class="check-line small"><input type="checkbox" id="no-kastr" ${a.keineKastration ? 'checked' : ''}> Kastration entfällt (z. B. Ammenkalb, geht bald weg)</label>` : ''}
+      </div>`;
+  }
+  return html;
+}
+
+function eventsCardHtml(a) {
+  const list = eventsOf(events, a.id).reverse();
+  const failed = a.role === 'kuh' ? stateOf(a).failedIds : new Set();
+  // gescheiterte Belegungen auch aus früheren Zyklen markieren
+  const bels = list.filter(e => e.type === 'belegung').reverse();
+  bels.forEach((b, i) => {
+    const next = bels[i + 1];
+    if (list.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date))) failed.add(b.id);
+  });
+  return `<div class="card"><h3>Ereignisse</h3>
+    <div class="list">${list.map(e => eventRowHtml(e, failed.has(e.id))).join('') || '<p class="muted">Noch keine Ereignisse.</p>'}</div></div>`;
+}
+
+function bindRepro(a) {
+  $$('[data-new]').forEach(b => b.addEventListener('click', () => editEvent({ animalId: a.id, type: b.dataset.new }, () => viewTier(a.id))));
+  $$('[data-ev]').forEach(b => b.addEventListener('click', () => editEvent(events.find(e => e.id === b.dataset.ev), () => viewTier(a.id))));
+  if ($('#cow-own')) $('#cow-own').addEventListener('click', () => editCowOwn(a));
+  if ($('#no-kastr')) $('#no-kastr').addEventListener('change', async e => {
+    a.keineKastration = e.target.checked;
+    await saveAnimal(a, e.target.checked ? 'Kastration entfällt' : 'Kastration geplant');
+    toast('Gespeichert');
+  });
+}
+
+function editCowOwn(a) {
+  modal(`<h2>Werte für ${esc(a.name || shortOm(a.om))}</h2><form id="cof" class="form">
+    <p class="muted small">Leer lassen = Standard aus den Einstellungen.</p>
+    <label>Brunstintervall (Tage)<input type="number" name="brunstIntervall" min="15" max="30" inputmode="numeric" value="${esc(a.brunstIntervall || '')}" placeholder="${settings.brunstIntervall}"></label>
+    <label>Trächtigkeitsdauer (Tage)<input type="number" name="tragezeit" min="270" max="300" inputmode="numeric" value="${esc(a.tragezeit || '')}" placeholder="${settings.tragezeit}"></label>
+    <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
+  </form>`, (wrap, close) => {
+    $('#cof', wrap).addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      a.brunstIntervall = Number(f.get('brunstIntervall')) || '';
+      a.tragezeit = Number(f.get('tragezeit')) || '';
+      await saveAnimal(a, 'Werte für die Kuh geändert');
+      close();
+      viewTier(a.id);
+    });
+  });
+}
+
+// Frühere Notizen zum gleichen Ereignis bei derselben Kuh (Muster erkennen)
+function earlierNotesHtml(ev) {
+  if (!ev.animalId || !['brunst', 'kalbung', 'belegung'].includes(ev.type)) return '';
+  const list = eventsOf(events, ev.animalId).filter(e => e.type === ev.type && e.note && e.id !== ev.id).reverse().slice(0, 3);
+  if (!list.length) return '';
+  return `<details class="earlier"><summary>Frühere Notizen (${list.length})</summary>
+    ${list.map(e => `<p class="small"><b>${fmtDate(e.date)}</b> ${esc(e.note)}</p>`).join('')}</details>`;
+}
+
+function editEvent(ev, after) {
+  if (!ev) return;
+  const isNew = !ev.id;
+  const a = ev.animalId ? byId[ev.animalId] : null;
+  const t = EVENT_TYPES[ev.type];
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+  const st = a && a.role === 'kuh' ? stateOf(a) : null;
+  const quelle = `<label>Erkannt durch<select name="quelle">${opt('beobachtet', 'selbst beobachtet', ev.quelle)}${opt('smaxtec', 'smaXtec-Sensor', ev.quelle)}</select></label>`;
+  let fields = '';
+  switch (ev.type) {
+    case 'brunst':
+      fields = `<p class="muted small">Hier eine Brunst eintragen, die <b>nicht genutzt</b> wurde. Wird besamt, bitte „Belegung“ eintragen.</p>${quelle}`;
+      break;
+    case 'belegung':
+      fields = `<label>Stier (Name oder Nummer)<input name="stier" value="${esc(ev.stier)}"></label>
+        ${quelle}
+        <label>Betrag (€, optional)<input name="betrag" inputmode="decimal" value="${esc(ev.betrag)}"></label>`;
+      break;
+    case 'tu': {
+      const res = ev.result || 'positiv';
+      fields = `${st && st.lastBel ? `<p class="muted small">Belegung vom ${fmtDate(st.lastBel.date)}</p>` : ''}
+        <input type="hidden" name="result" value="${res}">
+        <div class="seg seg-text" id="tu-res"><button type="button" data-v="positiv" class="${res === 'positiv' ? 'on' : ''}">trächtig</button>
+        <button type="button" data-v="negativ" class="${res === 'negativ' ? 'on' : ''}">leer</button></div>`;
+      break;
+    }
+    case 'kalbung':
+      fields = `<label>Uhrzeit (optional)<input type="time" name="uhrzeit" value="${esc(ev.uhrzeit)}"></label>
+        <label>Verlauf<select name="verlauf">${opt('', '–', ev.verlauf)}${['ohne Hilfe', 'leichte Geburtshilfe', 'schwere Geburtshilfe', 'Tierarzt', 'Kaiserschnitt', 'Totgeburt'].map(v => opt(v, v, ev.verlauf)).join('')}</select></label>
+        ${isNew ? `<fieldset class="calf-new"><legend>Kalb gleich anlegen (optional)</legend>
+          <label>Ohrmarke<input name="k_om" placeholder="leer lassen, wenn sie noch fehlt" autocapitalize="characters"></label>
+          <label>Name<input name="k_name"></label>
+          <label>Geschlecht<select name="k_sex">${opt('W', 'weiblich ♀', '')}${opt('M', 'männlich ♂', '')}</select></label>
+          <label>Vater<input name="k_vater" value="${esc(st && st.lastBel ? st.lastBel.stier || '' : '')}"></label>
+          <p class="muted small">Ohne Ohrmarke wird kein Kalb angelegt. Es kommt dann mit dem nächsten AMA-Import.</p></fieldset>` : ''}`;
+      break;
+    case 'behandlung':
+      fields = `<label>Art<select name="art">${BEHANDLUNG_ARTEN.map(v => opt(v, v, ev.art || 'Tierarzt-Behandlung')).join('')}</select></label>
+        <label>Mittel / Diagnose<input name="mittel" value="${esc(ev.mittel)}"></label>
+        <label>Wartezeit essbares Gewebe (Tage)<input type="number" name="wartezeit" min="0" max="999" inputmode="numeric" value="${esc(ev.wartezeit || '')}" placeholder="0"></label>
+        <label>Betrag (€, optional)<input name="betrag" inputmode="decimal" value="${esc(ev.betrag)}"></label>`;
+      break;
+    case 'kastration':
+      fields = `<label>Methode (optional)<input name="methode" value="${esc(ev.methode)}" placeholder="z. B. Gummiring, Zange, Tierarzt"></label>`;
+      break;
+    case 'termin': {
+      const list = sortAnimals(active());
+      fields = `<label>Was?<input name="text" required value="${esc(ev.text)}" placeholder="z. B. Klauenpflege, Tierarzt anrufen"></label>
+        <label>Tier (optional)<select name="animalId">${opt('', '– kein bestimmtes Tier –', ev.animalId)}${list.map(x => opt(x.id, animalLabel(x), ev.animalId)).join('')}</select></label>
+        ${isNew ? '' : `<label class="check-line"><input type="checkbox" name="erledigt" ${ev.erledigt ? 'checked' : ''}> erledigt</label>`}`;
+      break;
+    }
+  }
+  modal(`<h2>${t.icon} ${esc(t.label)}${a ? ': ' + esc(a.name || shortOm(a.om)) : ''}</h2>
+    <form id="ef" class="form">
+      <label>${ev.type === 'termin' ? 'Wann?' : 'Datum'}<input type="date" name="date" value="${esc(ev.date || todayIso())}" required></label>
+      ${fields}
+      <label>Notiz (optional)<textarea name="note" rows="3">${esc(ev.note)}</textarea></label>
+      ${earlierNotesHtml(ev)}
+      <div class="btn-row">${isNew ? '' : '<button type="button" class="btn btn-danger-outline" id="edel">Löschen</button>'}
+        <button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
+    </form>`, (wrap, close) => {
+    $$('#tu-res button', wrap).forEach(b => b.addEventListener('click', () => {
+      $$('#tu-res button', wrap).forEach(x => x.classList.toggle('on', x === b));
+      $('input[name="result"]', wrap).value = b.dataset.v;
+    }));
+    $('#ef', wrap).addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const obj = { ...ev, date: f.get('date'), note: (f.get('note') || '').trim() };
+      if (ev.type === 'tu' && st && st.lastBel && f.get('result') === 'positiv' && daysBetween(st.lastBel.date, obj.date) < TU_MIN_TAGE) {
+        toast(`Eine positive TU ist frühestens ${TU_MIN_TAGE} Tage nach der Belegung möglich (ab ${fmtDate(addDays(st.lastBel.date, TU_MIN_TAGE))}).`);
+        return;
+      }
+      ['quelle', 'stier', 'result', 'uhrzeit', 'verlauf', 'art', 'mittel', 'methode'].forEach(k => { if (f.has(k)) obj[k] = String(f.get(k)).trim(); });
+      if (f.has('betrag')) obj.betrag = String(f.get('betrag')).trim().replace(',', '.');
+      if (f.has('wartezeit')) obj.wartezeit = Math.max(0, Number(f.get('wartezeit')) || 0);
+      if (ev.type === 'termin') {
+        obj.text = String(f.get('text')).trim();
+        obj.animalId = f.get('animalId') || '';
+        obj.erledigt = f.get('erledigt') === 'on';
+        if (!obj.text) return;
+      }
+      if (ev.type === 'kalbung' && isNew && String(f.get('k_om') || '').trim()) {
+        const om = normOm(f.get('k_om'));
+        const dup = animals.find(x => x.om === om);
+        if (dup) { toast(`Ohrmarke ${om} gibt es schon (${dup.name || shortOm(dup.om)}).`); return; }
+        const calf = { id: db.newId(), om, name: String(f.get('k_name')).trim(), sex: f.get('k_sex'), birth: obj.date, role: 'kalb',
+          status: 'aktiv', source: 'hand', origin: 'nachzucht', damId: a.id, damType: 'leiblich', motherOm: a.om,
+          vater: String(f.get('k_vater')).trim(), breed: '' };
+        await saveAnimal(calf, 'Kalb angelegt (Kalbung)');
+        obj.calfId = calf.id;
+      }
+      const now = Date.now();
+      if (isNew) { obj.id = db.newId(); obj.created = now; }
+      obj.updated = now;
+      await db.put('events', obj);
+      await db.journal('ereignis', 'events', obj.id, obj.animalId || null, isNew ? eventTitle(obj) : eventTitle(obj) + ' (geändert)');
+      await reload();
+      requestPersist();
+      close();
+      toast('Gespeichert');
+      after && after();
+    });
+    const d = $('#edel', wrap);
+    if (d) d.addEventListener('click', async () => {
+      if (!await confirmDlg(`„${eventTitle(ev)}“ vom ${fmtDate(ev.date)} löschen?`, 'Löschen', true)) return;
+      await db.del('events', ev.id);
+      await reload();
+      close();
+      toast('Gelöscht');
+      after && after();
+    });
+  });
+}
+
+// ---------- Termine ----------
+const RANGE_LABEL = { heute: 'Heute', morgen: 'Morgen', woche: '7 Tage', monat: '30 Tage' };
+const ACTION_LABEL = { belegung: '💉 Belegung eintragen', tu: '🔍 TU eintragen', kalbung: '🐣 Kalbung eintragen', brunst: '💗 Brunst eintragen', kastration: '✂️ Kastration eintragen' };
+
+function terminRowHtml(t, today) {
+  const a = t.animalId ? byId[t.animalId] : null;
+  const diff = daysBetween(today, t.date);
+  const when = diff < 0 ? `<span class="warn-text">seit ${-diff} ${-diff === 1 ? 'Tag' : 'Tagen'}</span>` : diff === 0 ? 'heute' : diff === 1 ? 'morgen' : `${weekday(t.date)} ${fmtShort(t.date)}`;
+  return `<button class="row" data-t="${esc(t.key)}"><span class="row-icon">${termIcon(t)}</span>
+    <span class="row-main"><b>${esc(t.title)}</b>${a ? ` · ${esc(a.name || '')} ${omHtml(a.om)}` : ''}
+    <small>${when} · ${esc(t.detail)}</small></span><span class="row-go">›</span></button>`;
+}
+
+function termIcon(t) {
+  return { 'beleg-ab': '💉', 'beleg-ziel': '🎯', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
+}
+
+function currentTermine() {
+  const all = buildTermine(animals, events, settings);
+  return { all, ...termineInRange(all, doneTermine, termRange) };
+}
+
+function viewTermine() {
+  setTitle('Termine');
+  const today = todayIso();
+  const { all, overdue, list } = currentTermine();
+  // Liste nach Tagen gruppieren
+  const groups = {};
+  list.forEach(t => { (groups[t.date] = groups[t.date] || []).push(t); });
+  const dayHead = d => { const diff = daysBetween(today, d); return `${diff === 0 ? 'Heute, ' : diff === 1 ? 'Morgen, ' : ''}${weekday(d)} ${fmtDate(d)}`; };
+  main().innerHTML = `
+    <div class="chips">${Object.entries(RANGE_LABEL).map(([k, l]) => `<button class="chip ${termRange === k ? 'on' : ''}" data-range="${k}">${l}</button>`).join('')}</div>
+    ${overdue.length ? `<h3 class="sec warn-text">Überfällig / noch offen (${overdue.length})</h3><div class="list">${overdue.map(t => terminRowHtml(t, today)).join('')}</div>` : ''}
+    ${Object.keys(groups).length ? Object.entries(groups).map(([d, l]) => `<h3 class="sec">${dayHead(d)}</h3><div class="list">${l.map(t => terminRowHtml(t, today)).join('')}</div>`).join('')
+      : `<p class="muted">${termRange === 'heute' ? 'Heute steht nichts an.' : 'In diesem Zeitraum steht nichts an.'}</p>`}
+    <div class="btn-row"><button class="btn" id="t-pdf">📄 Als PDF</button><a class="btn" href="#/kalbeliste">🐣 Kalbeliste</a></div>
+    <p class="muted small">Termine entstehen von selbst aus Kalbungen, Belegungen, TUs, Behandlungen und Kälbern. Abstände unter Mehr → Einstellungen.</p>
+    <button class="fab" id="add-term" aria-label="Eigenen Termin anlegen">＋</button>`;
+  $$('[data-range]').forEach(c => c.addEventListener('click', () => { termRange = c.dataset.range; viewTermine(); }));
+  $$('[data-t]').forEach(b => b.addEventListener('click', () => openTermin(all.find(t => t.key === b.dataset.t))));
+  $('#t-pdf').addEventListener('click', () => termPdf(overdue, list));
+  $('#add-term').addEventListener('click', () => editEvent({ type: 'termin', animalId: '' }, () => viewTermine()));
+}
+
+function openTermin(t) {
+  if (!t) return;
+  const a = t.animalId ? byId[t.animalId] : null;
+  modal(`<h2>${termIcon(t)} ${esc(t.title)}</h2>
+    <p>${a ? `<b>${esc(a.name || '')}</b> ${omHtml(a.om)}<br>` : ''}${fmtDate(t.date)} · ${esc(t.detail)}</p>
+    <div class="form">
+      ${t.action ? `<button class="btn btn-primary btn-block" id="t-do">${ACTION_LABEL[t.action]}</button>` : ''}
+      ${t.eventId ? '<button class="btn btn-block" id="t-edit">Termin bearbeiten</button>' : ''}
+      ${a ? '<button class="btn btn-block" id="t-animal">Zum Tier</button>' : ''}
+      ${t.kind === 'kastration' ? '<button class="btn btn-block" id="t-nok">Kastration entfällt</button>' : ''}
+      <button class="btn btn-block" id="t-done">✓ Erledigt, ausblenden</button>
+      <button class="btn btn-block" data-close="">Schließen</button>
+    </div>`, (wrap, close) => {
+    const back = () => route();
+    if ($('#t-do', wrap)) $('#t-do', wrap).addEventListener('click', () => { close(); editEvent({ animalId: t.animalId, type: t.action }, back); });
+    if ($('#t-edit', wrap)) $('#t-edit', wrap).addEventListener('click', () => { close(); editEvent(events.find(e => e.id === t.eventId), back); });
+    if ($('#t-animal', wrap)) $('#t-animal', wrap).addEventListener('click', () => { close(); location.hash = '#/tier/' + encodeURIComponent(a.id); });
+    if ($('#t-nok', wrap)) $('#t-nok', wrap).addEventListener('click', async () => {
+      a.keineKastration = true;
+      await saveAnimal(a, 'Kastration entfällt');
+      close();
+      toast('Kastration entfällt');
+      back();
+    });
+    $('#t-done', wrap).addEventListener('click', async () => {
+      if (t.eventId) {
+        const e = events.find(x => x.id === t.eventId);
+        e.erledigt = true; e.updated = Date.now();
+        await db.put('events', e);
+      } else {
+        // alte Einträge (älter als 1 Jahr) aufräumen
+        const limit = addDays(todayIso(), -365);
+        Object.keys(doneTermine).forEach(k => { if ((k.split(':')[2] || '') < limit) delete doneTermine[k]; });
+        doneTermine[t.key] = Date.now();
+        await db.setMeta('termineErledigt', doneTermine);
+      }
+      await reload();
+      close();
+      toast('Erledigt');
+      back();
+    });
+  });
+}
+
+function terminPdfRow(t) {
+  const a = t.animalId ? byId[t.animalId] : null;
+  return [`${weekday(t.date)} ${fmtDate(t.date)}`, a ? shortOm(a.om) : '', a ? a.name || '' : '', t.title, t.detail];
+}
+
+async function termPdf(overdue, list) {
+  if (!window.jspdf) { toast('PDF-Baustein fehlt. App einmal mit Internet öffnen.'); return; }
+  const today = todayIso();
+  const end = { heute: today, morgen: addDays(today, 1), woche: addDays(today, 7), monat: addDays(today, 30) }[termRange];
+  const head = ['Datum', 'Nr.', 'Name', 'Termin', 'Hinweis'];
+  const sections = [];
+  if (overdue.length) sections.push({ title: 'Überfällig / noch offen', head, body: overdue.map(terminPdfRow) });
+  sections.push({ title: termRange === 'heute' ? 'Heute' : termRange === 'morgen' ? 'Morgen' : `${fmtDate(today)} bis ${fmtDate(end)}`, head,
+    body: list.length ? list.map(terminPdfRow) : [['', '', '', 'keine Termine', '']] });
+  const blob = buildTablePdf({ title: `Terminvorschau ${RANGE_LABEL[termRange]}`, subtitle: `Stand ${fmtDate(today)}`, sections });
+  const file = new File([blob], `Termine-${today}.pdf`, { type: 'application/pdf' });
+  const r = await shareOrDownload(file, 'Terminvorschau');
+  if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
+}
+
+// ---------- Kalbeliste und Fruchtbarkeit ----------
+function kalbelisteData() {
+  const rows = cowsActive().map(c => ({ c, st: stateOf(c), kalb: currentCalf(c) }));
+  const mit = rows.filter(r => r.st.expectedCalving).sort((x, y) => x.st.expectedCalving.localeCompare(y.st.expectedCalving));
+  const ohne = rows.filter(r => !r.st.expectedCalving).sort((x, y) => (x.st.lastCalving || '').localeCompare(y.st.lastCalving || ''));
+  const allZkz = rows.flatMap(r => r.st.zkz);
+  const lastZkz = rows.map(r => r.st.zkzLast).filter(x => x !== null);
+  const vers = rows.flatMap(r => r.st.versuche);
+  return {
+    mit, ohne,
+    herd: {
+      zkzAvg: allZkz.length ? Math.round(allZkz.reduce((s, x) => s + x, 0) / allZkz.length) : null,
+      zkzLastAvg: lastZkz.length ? Math.round(lastZkz.reduce((s, x) => s + x, 0) / lastZkz.length) : null,
+      versAvg: vers.length ? vers.reduce((s, x) => s + x, 0) / vers.length : null,
+      count: { traechtig: rows.filter(r => r.st.status === 'traechtig').length, belegt: rows.filter(r => r.st.status === 'belegt').length,
+        offen: rows.filter(r => r.st.status === 'offen').length }
+    }
+  };
+}
+
+function viewKalbeliste() {
+  setTitle('Kalbeliste');
+  const { mit, ohne, herd } = kalbelisteData();
+  const calfTxt = k => k ? `${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–';
+  const row = ({ c, st, kalb }) => `<a class="row" href="#/tier/${encodeURIComponent(c.id)}"><span class="row-icon">🐄</span>
+    <span class="row-main"><b>${esc(c.name || '')}</b> ${omHtml(c.om)} ${cowStatusBadge(c)}
+    <small>${st.expectedCalving ? `Kalbung ${sollHtml(st)} · belegt ${fmtDate(st.lastBel.date)}`
+      : st.lastCalving ? `letzte Kalbung ${fmtDate(st.lastCalving)}` : 'keine Kalbung erfasst'}
+      · Kalb: ${calfTxt(kalb)}${st.zkzLast !== null ? ` · ZKZ ${st.zkzLast} T.` : ''}</small></span><span class="row-go">›</span></a>`;
+  main().innerHTML = `
+    <a class="back" href="#/termine">‹ Termine</a>
+    <div class="card"><h3>Herde</h3><dl class="facts">
+      <dt>Kühe</dt><dd>${herd.count.traechtig} trächtig · ${herd.count.belegt} belegt · ${herd.count.offen} nicht belegt</dd>
+      <dt>Ø Zwischenkalbezeit</dt><dd>${herd.zkzLastAvg !== null ? `<b>${herd.zkzLastAvg} Tage</b> (letzte je Kuh)` : '–'}${herd.zkzAvg !== null && herd.zkzAvg !== herd.zkzLastAvg ? `, alle: ${herd.zkzAvg} Tage` : ''}</dd>
+      <dt>Ø Belegungen je Trächtigkeit</dt><dd>${herd.versAvg !== null ? herd.versAvg.toFixed(1).replace('.', ',') : '–'}</dd>
+    </dl><p class="muted small">Ziel: ${settings.zielZkz} Tage. Die Zwischenkalbezeit rechnet die App aus den Kalbungen und den Geburtsdaten der Kälber.</p></div>
+    <h3 class="sec">Erwartete Kalbungen (${mit.length})</h3>
+    <div class="list">${mit.map(row).join('') || '<p class="muted">Noch keine Belegung erfasst.</p>'}</div>
+    ${ohne.length ? `<h3 class="sec">Noch nicht trächtig (${ohne.length})</h3><div class="list">${ohne.map(row).join('')}</div>` : ''}
+    <div class="btn-row"><button class="btn" id="k-pdf">📄 Kalbeliste als PDF</button></div>`;
+  $('#k-pdf').addEventListener('click', async () => {
+    if (!window.jspdf) { toast('PDF-Baustein fehlt. App einmal mit Internet öffnen.'); return; }
+    const pr = ({ c, st, kalb }) => [shortOm(c.om), c.name || '', st.lastBel ? fmtDate(st.lastBel.date) : '',
+      st.expectedCalving ? sollCell(st) : '', STATUS_TEXT[st.status] + (st.vorlaeufig ? ' (TU offen)' : ''),
+      kalb ? (kalb.name || shortOm(kalb.om)) + (kalb.damType === 'amme' ? ' (Amme)' : '') : '–', st.zkzLast !== null ? String(st.zkzLast) : ''];
+    const head = ['Nr.', 'Name', 'Belegt', 'Soll-Kalbung', 'Stand', 'Kalb (geht vorher ab)', 'ZKZ'];
+    const sections = [{ title: 'Erwartete Kalbungen', head, body: mit.length ? mit.map(pr) : [['', '', '', '', 'keine', '', '']] }];
+    if (ohne.length) sections.push({ title: 'Noch nicht trächtig', head, body: ohne.map(pr) });
+    const blob = buildTablePdf({ title: 'Kalbeliste', subtitle: `Stand ${fmtDate(todayIso())} · Ø ZKZ ${herd.zkzLastAvg ?? '–'} Tage`, sections });
+    const r = await shareOrDownload(new File([blob], `Kalbeliste-${todayIso()}.pdf`, { type: 'application/pdf' }), 'Kalbeliste');
+    if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
+  });
+}
+
+// PDF-Zelle für das Soll-Kalbedatum: rot bis zur positiven TU, danach grün
+function sollCell(st) {
+  return { content: fmtDate(st.expectedCalving), styles: { textColor: st.status === 'traechtig' ? [46, 110, 58] : [179, 38, 30], fontStyle: 'bold' } };
+}
+
+// Nächster Termin eines Tieres (für die Tierliste)
+function nextTerminOf(animalId, all) {
+  const today = todayIso();
+  const t = all.find(x => x.animalId === animalId && x.kind !== 'wartezeit' && !doneTermine[x.key] && (x.date >= today || x.open));
+  return t ? `${t.title.replace('Trächtigkeitsuntersuchung', 'TU')} ${fmtShort(t.date)}` : '';
 }
 
 // ---------- Start ----------
