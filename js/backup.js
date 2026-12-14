@@ -41,7 +41,10 @@ export async function createBackupFile() {
     meta: meta.filter(m => m.key !== 'lastBackup')
   };
   data.checksum = await sha256(JSON.stringify(data));
-  const name = `herdenmanager-sicherung-${todayIso()}.txt`;
+  // Datum und Uhrzeit im Namen: nach Name sortiert stehen die Sicherungen in zeitlicher Reihenfolge
+  const now = new Date();
+  const hhmm = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
+  const name = `Herdenmanager-Sicherung_${todayIso()}_${hhmm}.txt`;
   return new File([JSON.stringify(data)], name, { type: 'text/plain' });
 }
 
