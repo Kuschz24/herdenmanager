@@ -1267,10 +1267,9 @@ function stateOf(cow) {
 
 function cowStatusBadge(cow) {
   const st = stateOf(cow);
-  // Soll-Kalbedatum: rot bis zur positiven TU, danach grün
+  // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
   if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
-  if (st.negTu) return badge('TU negativ – neu belegen', 'b-warn');
   if (st.dpp !== null) return badge(`nicht belegt · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
 }
