@@ -1766,7 +1766,9 @@ function viewKalbeliste() {
   main().innerHTML = `
     <a class="back" href="#/termine">‹ Termine</a>
     <div class="card"><h3>Herde</h3><dl class="facts">
-      <dt>Kühe</dt><dd>${herd.count.traechtig} trächtig · ${herd.count.belegt} belegt · ${herd.count.offen} nicht belegt</dd>
+      <dt>Trächtig (TU positiv)</dt><dd><b class="soll-ok">${herd.count.traechtig}</b></dd>
+      <dt>Belegt, TU offen</dt><dd><b class="soll-open">${herd.count.belegt}</b></dd>
+      <dt>Nicht belegt</dt><dd><b>${herd.count.offen}</b></dd>
       <dt>Ø Zwischenkalbezeit</dt><dd>${herd.zkzLastAvg !== null ? `<b>${herd.zkzLastAvg} Tage</b> (letzte je Kuh)` : '–'}${herd.zkzAvg !== null && herd.zkzAvg !== herd.zkzLastAvg ? `, alle: ${herd.zkzAvg} Tage` : ''}</dd>
       <dt>Ø Belegungen je Trächtigkeit</dt><dd>${herd.versAvg !== null ? herd.versAvg.toFixed(1).replace('.', ',') : '–'}</dd>
     </dl><p class="muted small">Ziel: ${settings.zielZkz} Tage. Die Zwischenkalbezeit rechnet die App aus den Kalbungen und den Geburtsdaten der Kälber.</p></div>
