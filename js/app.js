@@ -16,7 +16,8 @@ const ROLLEN = { kuh: 'Kuh', kalb: 'Kalb', sonstige: 'Sonstiges Tier' };
 
 let animals = [];
 let byId = {};
-let listFilter = { text: '', role: 'alle' };
+let listFilter = { text: '', role: 'alle', order: 'alt' };
+let archFilter = { text: '', von: '', bis: '', kuh: '', order: 'neu' };
 let importState = null;
 
 // ---------- Daten ----------
@@ -194,8 +195,8 @@ async function viewStart() {
   main().innerHTML = `
     ${remind}
     <div class="stats">
-      <a class="stat" href="#/tiere"><b>${nCows}</b><span>Kühe</span></a>
-      <a class="stat" href="#/tiere"><b>${nCalves}</b><span>Kälber</span></a>
+      <a class="stat" href="#/tiere/kuh"><b>${nCows}</b><span>Kühe</span></a>
+      <a class="stat" href="#/tiere/kalb"><b>${nCalves}</b><span>Kälber</span></a>
       <a class="stat" href="#/archiv"><b>${animals.length - act.length}</b><span>im Archiv</span></a>
     </div>
     ${animals.length === 0 ? `<div class="card empty">
@@ -270,18 +271,20 @@ async function openRecent(j) {
 // ---------- Tierliste ----------
 function animalRow(a) {
   let sub = [];
+  // Im Archiv: Alter beim Abgang
+  const ageAt = a.status === 'archiv' && a.abgang && a.abgang.datum ? a.abgang.datum : undefined;
   if (a.role === 'kuh') {
     const k = currentCalf(a);
     sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}` : 'kein Kalb');
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
-    sub.push(ageText(a.birth));
+    sub.push(ageText(a.birth, ageAt));
     // leiblich ist der Normalfall und wird nicht angezeigt, nur Ammenkälber werden markiert
     if (a.damType === 'amme') sub.push(m ? `Amme: ${esc(m.name || shortOm(m.om))}` : 'Amme offen');
     else sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))}` : 'Mutter offen');
   } else {
-    sub.push(ageText(a.birth));
+    sub.push(ageText(a.birth, ageAt));
   }
   if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
@@ -297,15 +300,32 @@ function matches(a, text) {
   return (a.om || '').toLowerCase().includes(t) || (a.name || '').toLowerCase().replace(/\s+/g, '').includes(t);
 }
 
-function viewTiere() {
+// Nach Alter sortieren: 'alt' = älteste zuerst, 'jung' = jüngste zuerst. Ohne Geburtsdatum ans Ende.
+function sortByAge(list, order) {
+  return list.slice().sort((a, b) => {
+    if (!a.birth || !b.birth) return (a.birth ? -1 : 0) + (b.birth ? 1 : 0);
+    return order === 'jung' ? b.birth.localeCompare(a.birth) : a.birth.localeCompare(b.birth);
+  });
+}
+
+function orderButton(cur, labels) {
+  return `<button class="btn btn-sort" id="order">⇅ ${cur === labels[0][0] ? labels[0][1] : labels[1][1]}</button>`;
+}
+
+function viewTiere(roleArg) {
+  if (roleArg === 'kuh' || roleArg === 'kalb' || roleArg === 'alle') {
+    listFilter.role = roleArg;
+    history.replaceState(null, '', '#/tiere');
+  }
   setTitle('Tiere');
   main().innerHTML = `
     <div class="toolbar">
-      <input type="search" id="q" placeholder="Suchen: Name oder Ohrmarke" value="${esc(listFilter.text)}">
+      <input type="search" id="q" placeholder="Suchen: Name oder Nummer" value="${esc(listFilter.text)}">
     </div>
     <div class="chips">
       ${['alle', 'kuh', 'kalb'].map(r => `<button class="chip ${listFilter.role === r ? 'on' : ''}" data-role="${r}">${r === 'alle' ? 'Alle' : r === 'kuh' ? 'Kühe' : 'Kälber'}</button>`).join('')}
     </div>
+    <div class="sortbar">${orderButton(listFilter.order, [['alt', 'Älteste zuerst'], ['jung', 'Jüngste zuerst']])}</div>
     <div class="list" id="tlist"></div>
     <button class="fab" id="add" aria-label="Tier hinzufügen">＋</button>`;
   const draw = () => {
@@ -315,28 +335,62 @@ function viewTiere() {
       ? [['Kühe', list.filter(a => a.role === 'kuh')], ['Kälber', list.filter(a => a.role === 'kalb')], ['Weitere', list.filter(a => a.role !== 'kuh' && a.role !== 'kalb')]]
       : [['', list]];
     $('#tlist').innerHTML = list.length ? groups.filter(g => g[1].length).map(([t, l]) =>
-      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortAnimals(l).map(animalRow).join('')).join('')
+      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortByAge(l, listFilter.order).map(animalRow).join('')).join('')
       : `<p class="muted">${animals.length ? 'Kein Tier gefunden.' : 'Noch keine Tiere. Unter Mehr → AMA-Import einlesen.'}</p>`;
   };
   draw();
   $('#q').addEventListener('input', e => { listFilter.text = e.target.value; draw(); });
   $$('.chip').forEach(c => c.addEventListener('click', () => { listFilter.role = c.dataset.role; viewTiere(); }));
+  $('#order').addEventListener('click', () => { listFilter.order = listFilter.order === 'alt' ? 'jung' : 'alt'; viewTiere(); });
   $('#add').addEventListener('click', () => editAnimal(null));
 }
 
 function viewArchiv() {
   setTitle('Archiv');
+  const f = archFilter;
+  const arch = animals.filter(a => a.status === 'archiv');
+  // Kühe, die im Archiv Kälber haben (aktive und abgegangene Kühe)
+  const cowIds = new Set();
+  arch.filter(a => a.role === 'kalb').forEach(k => {
+    if (k.damId && byId[k.damId]) cowIds.add(k.damId);
+    else { const m = animals.find(x => x.om === k.motherOm); if (m) cowIds.add(m.id); }
+  });
+  const cows = sortAnimals([...cowIds].map(id => byId[id]));
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+  const filterOn = f.von || f.bis || f.kuh;
   main().innerHTML = `
-    <div class="toolbar"><input type="search" id="q" placeholder="Im Archiv suchen"></div>
+    <div class="toolbar"><input type="search" id="q" placeholder="Im Archiv suchen: Name oder Nummer" value="${esc(f.text)}"></div>
+    <details class="card filter" ${filterOn ? 'open' : ''}><summary>Filter${filterOn ? ' (aktiv)' : ''}</summary>
+      <div class="form">
+        <div class="two">
+          <label>Abgang von<input type="date" id="von" value="${esc(f.von)}"></label>
+          <label>bis<input type="date" id="bis" value="${esc(f.bis)}"></label>
+        </div>
+        <label>Nur Kälber dieser Kuh<select id="kuh">${opt('', '– alle Tiere –', f.kuh)}${cows.map(c => opt(c.id, animalLabel(c), f.kuh)).join('')}</select></label>
+        ${filterOn ? '<button class="btn" id="reset">Filter zurücksetzen</button>' : ''}
+      </div>
+    </details>
+    <div class="sortbar">${orderButton(f.order, [['neu', 'Neueste Abgänge zuerst'], ['alt', 'Älteste Abgänge zuerst']])}</div>
     <div class="list" id="alist"></div>
     <p class="muted small">Hier stehen geschlachtete, verkaufte und verendete Tiere mit allen Notizen und Fotos.</p>`;
-  const draw = t => {
-    const list = animals.filter(a => a.status === 'archiv' && matches(a, t))
-      .sort((a, b) => ((b.abgang && b.abgang.datum) || '').localeCompare((a.abgang && a.abgang.datum) || ''));
-    $('#alist').innerHTML = list.length ? list.map(animalRow).join('') : '<p class="muted">Das Archiv ist leer.</p>';
+  const draw = () => {
+    let list = arch.filter(a => matches(a, f.text));
+    const ad = a => (a.abgang && a.abgang.datum) || '';
+    if (f.von) list = list.filter(a => ad(a) && ad(a) >= f.von);
+    if (f.bis) list = list.filter(a => ad(a) && ad(a) <= f.bis);
+    if (f.kuh) {
+      const cow = byId[f.kuh];
+      list = list.filter(a => a.role === 'kalb' && (a.damId === f.kuh || (cow && a.motherOm === cow.om)));
+    }
+    list.sort((a, b) => f.order === 'alt' ? ad(a).localeCompare(ad(b)) : ad(b).localeCompare(ad(a)));
+    $('#alist').innerHTML = list.length ? `<p class="muted small">${list.length} ${list.length === 1 ? 'Tier' : 'Tiere'}</p>` + list.map(animalRow).join('')
+      : `<p class="muted">${arch.length ? 'Kein Tier passt zu Suche oder Filter.' : 'Das Archiv ist leer.'}</p>`;
   };
-  draw('');
-  $('#q').addEventListener('input', e => draw(e.target.value));
+  draw();
+  $('#q').addEventListener('input', e => { f.text = e.target.value; draw(); });
+  ['von', 'bis', 'kuh'].forEach(id => $('#' + id).addEventListener('change', e => { f[id] = e.target.value; viewArchiv(); }));
+  if ($('#reset')) $('#reset').addEventListener('click', () => { f.von = ''; f.bis = ''; f.kuh = ''; viewArchiv(); });
+  $('#order').addEventListener('click', () => { f.order = f.order === 'alt' ? 'neu' : 'alt'; viewArchiv(); });
 }
 
 // ---------- Karteikarte ----------
