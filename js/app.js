@@ -1020,7 +1020,7 @@ function buildImportState(parsed) {
 
 function cowsForImport(st) {
   const list = cowsActive().map(c => ({ id: c.id, om: c.om, label: animalLabel(c) }));
-  st.neu.filter(n => n.role === 'kuh').forEach(n => list.push({ id: n.id, om: n.om, label: animalLabel(n) }));
+  st.neu.filter(n => n.role === 'kuh' && !n.skip).forEach(n => list.push({ id: n.id, om: n.om, label: animalLabel(n) }));
   return list;
 }
 
@@ -1103,6 +1103,7 @@ function drawImportPreview() {
     return `<div class="imp">
       <div>${n.role === 'kuh' ? '' : sexIcon(n)}<b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
       <small>geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
+      <label class="check"><input type="checkbox" data-skip="${i}" ${n.skip ? 'checked' : ''}> Nicht übernehmen (z. B. längst abgegangen)</label>
       <label class="inline">Rolle <select data-role="${i}">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, n.role)).join('')}</select></label>
       ${mother}</div>`;
   }).join('');
@@ -1144,6 +1145,7 @@ function drawImportPreview() {
   bindRdvChecks();
 
   $$('[data-role]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.role].role = s.value; drawImportPreview(); }));
+  $$('[data-skip]').forEach(c => c.addEventListener('change', () => { st.neu[c.dataset.skip].skip = c.checked; drawImportPreview(); }));
   $$('[data-amme]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.amme].ammeId = s.value; }));
   $$('[data-diff]').forEach(c => c.addEventListener('change', () => { const [i, j] = c.dataset.diff.split(':'); st.known[i].diff[j].take = c.checked; }));
   $$('[data-react]').forEach(c => c.addEventListener('change', () => { st.known[c.dataset.react].reactivate = c.checked; }));
@@ -1169,7 +1171,7 @@ async function applyImport() {
   const cows = cowsForImport(st);
   const cowByOm = Object.fromEntries(cows.map(c => [c.om, c]));
   const out = [];
-  for (const n of st.neu) {
+  for (const n of st.neu.filter(x => !x.skip)) {
     const a = { id: n.id, om: n.om, name: n.name, birth: n.birth, sex: n.sex, breed: n.breed, motherOm: n.motherOm,
       origin: n.origin, zugang: n.zugang, info: n.info, role: n.role, status: 'aktiv', source: 'ama', created: now, updated: now };
     if (n.role === 'kalb') {
@@ -1199,7 +1201,7 @@ async function applyImport() {
   // RDV-Vorschau vorher berechnen: sie bezieht sich auch auf die neuen Tiere aus der AMA-Liste
   const rdvRows = rdvState ? rdvCows() : null;
   await db.putMany('animals', out);
-  let label = `AMA-Import: ${st.neu.length} neu, ${filled} ergänzt, ${archived} ins Archiv`;
+  let label = `AMA-Import: ${st.neu.filter(x => !x.skip).length} neu, ${filled} ergänzt, ${archived} ins Archiv`;
   await db.journal('import', null, null, null, label);
   if (rdvRows) label += ' · ' + await applyRdv(rdvRows);
   requestPersist();
@@ -1215,7 +1217,7 @@ async function applyImport() {
 // Kommt die AMA-Liste in derselben Auswahl mit, zählen deren neue Tiere schon mit.
 function rdvCows() {
   const st = rdvState;
-  const neu = importState ? importState.neu.map(n => ({ ...n, status: 'aktiv',
+  const neu = importState ? importState.neu.filter(n => !n.skip).map(n => ({ ...n, status: 'aktiv',
     damType: n.role === 'kalb' ? 'leiblich' : undefined })) : [];
   const leaving = new Set(importState ? importState.missing.filter(m => m.archive).map(m => m.a.id) : []);
   const pool = [...animals, ...neu];
