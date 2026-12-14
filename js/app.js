@@ -5,7 +5,7 @@ import { decodeBytes, parseAmaCsv } from './csv.js';
 import { buildTierlistePdf } from './pdf.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -693,7 +693,7 @@ async function viewSicherung() {
     <a class="back" href="#/mehr">‹ Mehr</a>
     <div class="card">
       <p><b>${last ? 'Letzte Sicherung: ' + fmtDateTime(last) : 'Noch keine Sicherung gemacht.'}</b></p>
-      <p>Die Sicherung ist eine Datei mit allen Tieren, Notizen und ${photos.length} Fotos.</p>
+      <p>Die Sicherung ist eine Datei mit allen Tieren, Notizen und ${photos.length} Fotos. Sie enthält eine Prüfsumme: Wird die Datei verändert, warnt die App beim Zurückspielen. Die Datei deshalb nicht öffnen und speichern, nur kopieren.</p>
       <button class="btn btn-primary btn-block" id="share">Sichern und teilen (Google Drive, pCloud …)</button>
       <button class="btn btn-block" id="download">Sicherung herunterladen (für den PC)</button>
       <p class="muted small">Alle ${days} Tage erinnert dich die App beim Öffnen an die Sicherung.</p>
@@ -720,7 +720,10 @@ async function askRestore(file) {
   try {
     const data = await readBackupFile(file);
     const c = data.counts || {};
-    if (!await confirmDlg(`Sicherung vom ${fmtDateTime(Date.parse(data.created))} zurückspielen? Sie enthält ${c.animals} Tiere, ${c.notes} Notizen und ${c.photos} Fotos. Alle Daten auf diesem Handy werden ersetzt.`, 'Zurückspielen', true)) return;
+    if (data.integrity === 'changed' && !await confirmDlg('Achtung: Diese Sicherungsdatei wurde nach dem Erstellen verändert, zum Beispiel beim Öffnen in einem Textprogramm oder beim Übertragen. Die Daten könnten fehlerhaft sein. Nimm lieber eine andere Sicherung. Trotzdem fortfahren?', 'Trotzdem fortfahren', true)) return;
+    const check = data.integrity === 'ok' ? 'Die Prüfung ist in Ordnung, die Datei ist unverändert.'
+      : data.integrity === 'none' ? 'Ältere Sicherung ohne Prüfsumme, sie kann nicht geprüft werden.' : 'Die Datei wurde verändert.';
+    if (!await confirmDlg(`Sicherung vom ${fmtDateTime(Date.parse(data.created))} zurückspielen? Sie enthält ${c.animals} Tiere, ${c.notes} Notizen und ${c.photos} Fotos. ${check} Alle Daten auf diesem Handy werden ersetzt.`, 'Zurückspielen', true)) return;
     await restoreBackup(data);
     await reload();
     toast('Sicherung zurückgespielt');
