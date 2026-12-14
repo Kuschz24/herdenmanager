@@ -1581,11 +1581,11 @@ function terminRowHtml(t, today) {
   const when = diff < 0 ? `<span class="warn-text">seit ${-diff} ${-diff === 1 ? 'Tag' : 'Tagen'}</span>` : diff === 0 ? 'heute' : diff === 1 ? 'morgen' : `${weekday(t.date)} ${fmtShort(t.date)}`;
   return `<button class="row" data-t="${esc(t.key)}"><span class="row-icon">${termIcon(t)}</span>
     <span class="row-main"><b>${esc(t.title)}</b>${a ? ` · ${esc(a.name || '')} ${omHtml(a.om)}` : ''}
-    <small>${when} · ${esc(t.detail)}</small></span><span class="row-go">›</span></button>`;
+    <small>${when}${t.kind === 'belegung' ? '<br>' : ' · '}${esc(t.detail)}</small></span><span class="row-go">›</span></button>`;
 }
 
 function termIcon(t) {
-  return { 'beleg-ab': '💉', 'beleg-ziel': '🎯', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
 }
 
 function currentTermine() {

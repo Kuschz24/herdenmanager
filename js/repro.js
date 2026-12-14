@@ -144,10 +144,9 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   for (const cow of act.filter(a => a.role === 'kuh')) {
     const st = cowState(cow, animals, allEvents, set, today);
     if (st.status === 'offen' && st.lastCalving && !st.negTu) {
-      push({ kind: 'beleg-ab', date: st.belegAbDate, animalId: cow.id, title: 'Belegung ab jetzt möglich',
-        detail: `Tag ${set.belegAb} nach der Kalbung · Zieltag ${fmtDate(st.zielDate)}`, open: false, action: 'belegung' });
-      push({ kind: 'beleg-ziel', date: st.zielDate, animalId: cow.id, title: 'Zieltag Belegung',
-        detail: `für ${set.zielZkz} Tage Zwischenkalbezeit`, open: true, action: 'belegung' });
+      // Ein Termin „Belegung“, Erinnerung am frühestmöglichen Tag; darunter frühester und optimaler Zeitpunkt
+      push({ kind: 'belegung', date: st.belegAbDate, animalId: cow.id, title: 'Belegung',
+        detail: `frühestens ${fmtDate(st.belegAbDate)} (Tag ${set.belegAb}) · optimal ${fmtDate(st.zielDate)} (ZKZ ${set.zielZkz})`, open: true, action: 'belegung' });
     }
     if (st.status === 'offen' && st.negTu) {
       push({ kind: 'neu-belegen', date: st.negTu.date, animalId: cow.id, title: 'Neu belegen (TU negativ)',
