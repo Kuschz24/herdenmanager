@@ -201,3 +201,4 @@ h3.sec { margin: 16px 4px 6px; }
 .soll-ok { color: var(--ok); }
 .soll-open { color: var(--red); }
 .ev-failed b { text-decoration: line-through; color: var(--muted); }
+.tu-row .seg { margin-top: 8px; }

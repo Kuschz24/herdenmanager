@@ -7,7 +7,7 @@ import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -147,6 +147,20 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// Mehrere Dateien auf einmal (z. B. AMA- und RDV-Liste): langes Tippen auf die erste, dann weitere antippen
+function pickFiles(accept) {
+  return new Promise(resolve => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.multiple = true;
+    if (accept) inp.accept = accept;
+    inp.style.display = 'none';
+    inp.addEventListener('change', () => { resolve([...inp.files]); inp.remove(); });
+    document.body.appendChild(inp);
+    inp.click();
+  });
+}
+
 function pickFile(accept, capture) {
   return new Promise(resolve => {
     const inp = document.createElement('input');
@@ -184,11 +198,11 @@ function route() {
   closeAllModals();
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' ? 'termine' : name;
+  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' || name === 'sammeltu' ? 'termine' : name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
-    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste };
+    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
@@ -219,6 +233,8 @@ async function fillStrip() {
     if (overdue.length) parts.push(`${overdue.length} überfällig`);
     items.push(`<a class="strip-item strip-termin" href="#/termine">📅 ${parts.join(' · ')} ›</a>`);
   }
+  const tuN = tuDueCows().length;
+  if (tuN) items.push(`<a class="strip-item strip-termin" href="#/sammeltu">🔍 TU fällig: ${tuN} ${tuN === 1 ? 'Kuh' : 'Kühe'} – eintragen ›</a>`);
   if (animals.length) {
     const days = await db.getMeta('backupDays', 7);
     const last = await lastBackup();
@@ -349,7 +365,7 @@ function viewTiere(roleArg) {
     ${animals.length === 0 ? `<div class="card empty">
       <p><b>Noch keine Tiere erfasst.</b></p>
       <p>Am schnellsten geht es mit der AMA-Tierliste.</p>
-      <a class="btn btn-primary btn-block" href="#/import">AMA-Tierliste importieren</a></div>` : ''}
+      <a class="btn btn-primary btn-block" href="#/import">Listen importieren (AMA / RDV)</a></div>` : ''}
     <div class="chips">
       ${['kuh', 'kalb', 'alle'].map(r => `<button class="chip ${listFilter.role === r ? 'on' : ''}" data-role="${r}">${r === 'alle' ? 'Alle' : r === 'kuh' ? 'Kühe' : 'Kälber'} <b>${cnt[r]}</b></button>`).join('')}
     </div>
@@ -367,7 +383,7 @@ function viewTiere(roleArg) {
       : [['', list]];
     $('#tlist').innerHTML = list.length ? groups.filter(g => g[1].length).map(([t, l]) =>
       (t ? `<h3>${t} (${l.length})</h3>` : '') + sortByAge(l, listFilter.order).map(animalRow).join('')).join('')
-      : `<p class="muted">${animals.length ? 'Kein Tier gefunden.' : 'Noch keine Tiere. Unter Mehr → AMA-Import einlesen.'}</p>`;
+      : `<p class="muted">${animals.length ? 'Kein Tier gefunden.' : 'Noch keine Tiere. Unter Mehr → Listen importieren einlesen.'}</p>`;
   };
   draw();
   $('#q').addEventListener('input', e => { listFilter.text = e.target.value; draw(); });
@@ -827,7 +843,7 @@ async function viewMehr() {
   const last = await lastBackup();
   main().innerHTML = `
     <div class="list">
-      <a class="row" href="#/import"><span class="row-icon">📥</span><span class="row-main"><b>AMA-Tierliste importieren</b><small>CSV aus eAMA einlesen oder abgleichen</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/import"><span class="row-icon">📥</span><span class="row-main"><b>Listen importieren (AMA / RDV)</b><small>AMA-Tierliste und RDV-Liste einlesen oder abgleichen, einzeln oder beide zusammen</small></span><span class="row-go">›</span></a>
       <button class="row" id="pdf"><span class="row-icon">📄</span><span class="row-main"><b>Tierliste als PDF</b><small>tagesaktuell, zum Drucken oder Teilen</small></span><span class="row-go">›</span></button>
       <a class="row" href="#/sicherung"><span class="row-icon">💾</span><span class="row-main"><b>Datensicherung</b><small>${last ? 'Letzte Sicherung: ' + fmtDateTime(last) : 'Noch keine Sicherung'}</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/kalbeliste"><span class="row-icon">🐣</span><span class="row-main"><b>Kalbeliste und Fruchtbarkeit</b><small>erwartete Kalbungen, Zwischenkalbezeit je Kuh</small></span><span class="row-go">›</span></a>
@@ -1004,54 +1020,67 @@ function buildImportState(parsed) {
 
 function cowsForImport(st) {
   const list = cowsActive().map(c => ({ id: c.id, om: c.om, label: animalLabel(c) }));
-  st.neu.filter(n => n.role === 'kuh').forEach(n => list.push({ id: n.id, om: n.om, label: animalLabel(n) }));
+  st.neu.filter(n => n.role === 'kuh' && !n.skip).forEach(n => list.push({ id: n.id, om: n.om, label: animalLabel(n) }));
   return list;
 }
 
 function viewImport() {
-  setTitle('AMA-Import');
+  setTitle('Listen importieren');
+  if (importState) { drawImportPreview(); return; }
   if (rdvState) { drawRdvPreview(); return; }
-  if (!importState) {
+  {
     main().innerHTML = `
       <a class="back" href="#/mehr">‹ Mehr</a>
       <div class="card">
         <h3>So geht's</h3>
         <ol class="steps">
-          <li>Im eAMA die Tierliste (Bestandsliste) als <b>CSV</b> herunterladen.</li>
-          <li>Hier auf „Datei auswählen“ tippen und die CSV-Datei wählen (meist im Ordner Downloads). Oder in der Dateien-App die Datei über „Teilen“ an den Herdenmanager schicken.</li>
-          <li>Die Vorschau prüfen und mit „Übernehmen“ bestätigen.</li>
+          <li>Im eAMA die Tierliste (Bestandsliste) und/oder in RDV die Liste mit letzter Kalbung, letzter Belegung und Sollkalbedatum als <b>CSV</b> herunterladen.</li>
+          <li>Hier auf „Dateien auswählen“ tippen. Für <b>beide Listen zusammen</b> die erste Datei lang antippen und die zweite kurz dazu antippen. Eine einzelne Liste geht genauso.</li>
+          <li>Die App erkennt selbst, welche Datei von AMA und welche von RDV ist. Die gemeinsame Vorschau prüfen und einmal mit „Übernehmen“ bestätigen.</li>
         </ol>
-        <p class="small">Hier lässt sich auch die <b>RDV-Liste</b> mit letzter Kalbung, letzter Belegung und Sollkalbedatum einlesen. Die App erkennt sie selbst.</p>
-        <button class="btn btn-primary btn-block" id="pick">Datei auswählen</button>
+        <button class="btn btn-primary btn-block" id="pick">Dateien auswählen</button>
         <p class="muted small">Der Import ergänzt nur. Eigene Eingaben wie Namen, Notizen, Fotos oder Mutter-Zuordnungen werden nie still überschrieben.</p>
       </div>`;
     $('#pick').addEventListener('click', async () => {
-      const file = await pickFile('.csv,.txt,text/csv,text/plain,text/comma-separated-values,application/vnd.ms-excel');
-      if (file) await loadImportFile(file);
+      const files = await pickFiles('.csv,.txt,text/csv,text/plain,text/comma-separated-values,application/vnd.ms-excel');
+      if (files.length) await loadImportFiles(files);
     });
-    return;
   }
-  drawImportPreview();
 }
 
-async function loadImportFile(file) {
+function loadImportFile(file) {
+  return loadImportFiles([file]);
+}
+
+// Eine oder mehrere Dateien: AMA-Tierliste, RDV-Liste (oder eine Sicherung) werden selbst erkannt
+async function loadImportFiles(files) {
   try {
-    const text = decodeBytes(await file.arrayBuffer());
-    if (/^\s*\{/.test(text) && text.includes('herdenmanager-sicherung')) { await askRestore(file); return; }
-    if (isRdvCsv(text)) {
-      rdvState = buildRdvState(parseRdvCsv(text));
-      rdvState.fileName = file.name;
-      importState = null;
-      location.hash = '#/import';
-      drawRdvPreview();
-      return;
+    let ama = null;
+    let rdv = null;
+    for (const file of files) {
+      const text = decodeBytes(await file.arrayBuffer());
+      if (/^\s*\{/.test(text) && text.includes('herdenmanager-sicherung')) {
+        if (files.length === 1) { await askRestore(file); return; }
+        toast('Sicherungsdateien bitte einzeln unter Datensicherung zurückspielen.');
+        continue;
+      }
+      if (isRdvCsv(text)) {
+        if (rdv) throw new Error('Bitte nur eine RDV-Liste auf einmal wählen.');
+        const parsed = parseRdvCsv(text);
+        if (!parsed.rows.length) throw new Error(`In ${file.name} wurden keine Tiere gefunden.`);
+        rdv = { parsed, fileName: file.name, off: new Set() };
+      } else {
+        if (ama) throw new Error('Bitte nur eine AMA-Tierliste auf einmal wählen.');
+        const parsed = parseAmaCsv(text);
+        if (!parsed.rows.length) throw new Error(`In ${file.name} wurden keine Tiere gefunden.`);
+        ama = { parsed, fileName: file.name };
+      }
     }
-    const parsed = parseAmaCsv(text);
-    if (!parsed.rows.length) throw new Error('In der Datei wurden keine Tiere gefunden.');
-    importState = buildImportState(parsed);
-    importState.fileName = file.name;
-    location.hash = '#/import';
-    drawImportPreview();
+    if (!ama && !rdv) return;
+    rdvState = rdv;
+    importState = ama ? Object.assign(buildImportState(ama.parsed), { fileName: ama.fileName }) : null;
+    if (location.hash !== '#/import') location.hash = '#/import';
+    viewImport();
   } catch (e) {
     toast(e.message);
   }
@@ -1059,7 +1088,7 @@ async function loadImportFile(file) {
 
 function drawImportPreview() {
   const st = importState;
-  setTitle('AMA-Import');
+  setTitle('Listen importieren');
   const cows = cowsForImport(st);
   const cowOms = Object.fromEntries(cows.map(c => [c.om, c]));
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
@@ -1074,6 +1103,7 @@ function drawImportPreview() {
     return `<div class="imp">
       <div>${n.role === 'kuh' ? '' : sexIcon(n)}<b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
       <small>geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
+      <label class="check"><input type="checkbox" data-skip="${i}" ${n.skip ? 'checked' : ''}> Nicht übernehmen (z. B. längst abgegangen)</label>
       <label class="inline">Rolle <select data-role="${i}">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, n.role)).join('')}</select></label>
       ${mother}</div>`;
   }).join('');
@@ -1110,9 +1140,12 @@ function drawImportPreview() {
     ${st.neu.length ? `<h2>Neue Tiere (${st.neu.length})</h2><p class="muted small">Die Rolle ist nach dem Alter vorgeschlagen (unter einem Jahr = Kalb) und lässt sich ändern.</p>${newHtml}` : ''}
     ${changed.length ? `<h2>Bekannte Tiere mit Änderungen (${changed.length})</h2>${knownHtml}` : ''}
     ${st.missing.length ? `<h2>Abgänge laut AMA (${st.missing.length})</h2><p class="muted small">Diese Tiere fehlen in der AMA-Liste. Bitte Art und Datum des Abgangs angeben, sie wandern dann ins Archiv.</p>${missHtml}` : ''}
+    ${rdvState ? `<h2>RDV-Liste</h2>${rdvSectionHtml()}` : ''}
     <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply">Übernehmen</button></div>`;
+  bindRdvChecks();
 
   $$('[data-role]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.role].role = s.value; drawImportPreview(); }));
+  $$('[data-skip]').forEach(c => c.addEventListener('change', () => { st.neu[c.dataset.skip].skip = c.checked; drawImportPreview(); }));
   $$('[data-amme]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.amme].ammeId = s.value; }));
   $$('[data-diff]').forEach(c => c.addEventListener('change', () => { const [i, j] = c.dataset.diff.split(':'); st.known[i].diff[j].take = c.checked; }));
   $$('[data-react]').forEach(c => c.addEventListener('change', () => { st.known[c.dataset.react].reactivate = c.checked; }));
@@ -1123,7 +1156,7 @@ function drawImportPreview() {
   $$('[data-missnote]').forEach(s => s.addEventListener('input', () => { st.missing[s.dataset.missnote].notiz = s.value; }));
   $$('[data-missart]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missart].art = s.value; }));
   $$('[data-missdate]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missdate].datum = s.value; }));
-  $('#cancel').addEventListener('click', () => { importState = null; location.hash = '#/mehr'; });
+  $('#cancel').addEventListener('click', () => { importState = null; rdvState = null; location.hash = '#/mehr'; });
   $('#apply').addEventListener('click', applyImport);
 }
 
@@ -1138,7 +1171,7 @@ async function applyImport() {
   const cows = cowsForImport(st);
   const cowByOm = Object.fromEntries(cows.map(c => [c.om, c]));
   const out = [];
-  for (const n of st.neu) {
+  for (const n of st.neu.filter(x => !x.skip)) {
     const a = { id: n.id, om: n.om, name: n.name, birth: n.birth, sex: n.sex, breed: n.breed, motherOm: n.motherOm,
       origin: n.origin, zugang: n.zugang, info: n.info, role: n.role, status: 'aktiv', source: 'ama', created: now, updated: now };
     if (n.role === 'kalb') {
@@ -1165,27 +1198,38 @@ async function applyImport() {
     out.push({ ...m.a, status: 'archiv', abgang: { datum: m.datum, art: m.art, notiz: m.notiz.trim(), quelle: 'AMA-Abgleich' }, updated: now });
     archived++;
   }
+  // RDV-Vorschau vorher berechnen: sie bezieht sich auch auf die neuen Tiere aus der AMA-Liste
+  const rdvRows = rdvState ? rdvCows() : null;
   await db.putMany('animals', out);
-  const label = `AMA-Import: ${st.neu.length} neu, ${filled} ergänzt, ${archived} ins Archiv`;
+  let label = `AMA-Import: ${st.neu.filter(x => !x.skip).length} neu, ${filled} ergänzt, ${archived} ins Archiv`;
   await db.journal('import', null, null, null, label);
+  if (rdvRows) label += ' · ' + await applyRdv(rdvRows);
   requestPersist();
   await reload();
   importState = null;
+  rdvState = null;
   toast(label);
   location.hash = '#/tiere';
 }
 
 // ---------- RDV-Liste: letzte Kalbung, letzte Belegung, Sollkalbedatum ----------
-function buildRdvState(parsed) {
-  const byOm = Object.fromEntries(active().map(a => [a.om, a]));
+// rdvState = { parsed, fileName, off: Set der abgewählten Ohrmarken }
+// Kommt die AMA-Liste in derselben Auswahl mit, zählen deren neue Tiere schon mit.
+function rdvCows() {
+  const st = rdvState;
+  const neu = importState ? importState.neu.filter(n => !n.skip).map(n => ({ ...n, status: 'aktiv',
+    damType: n.role === 'kalb' ? 'leiblich' : undefined })) : [];
+  const leaving = new Set(importState ? importState.missing.filter(m => m.archive).map(m => m.a.id) : []);
+  const pool = [...animals, ...neu];
+  const byOm = Object.fromEntries([...active().filter(a => !leaving.has(a.id)), ...neu].map(a => [a.om, a]));
   const cows = [];
   const skipped = [];
-  for (const r of parsed.rows) {
+  for (const r of st.parsed.rows) {
     const a = byOm[r.om];
     if (!a) { skipped.push(`${r.name || shortOm(r.om)} (nicht im Bestand)`); continue; }
     if (a.role !== 'kuh') continue; // Kälber stehen ohne Fruchtbarkeitsdaten in der Liste
     const evs = eventsOf(events, a.id);
-    const calvs = calvingDates(a, animals, evs);
+    const calvs = calvingDates(a, pool, evs);
     const adds = [];
     const updates = [];
     if (r.kalbung && !calvs.some(d => Math.abs(daysBetween(d, r.kalbung)) <= 3)) {
@@ -1201,40 +1245,57 @@ function buildRdvState(parsed) {
     adds.forEach(e => text.push(`${e.type === 'kalbung' ? 'Kalbung' : 'Belegung'} ${fmtDate(e.date)}`));
     updates.forEach(e => text.push(`Sollkalbedatum zur Belegung ${fmtDate(e.date)}`));
     const soll = belNow && r.soll ? `belegt, Soll-Kalbedatum ${fmtDate(r.soll)} (rot bis zur positiven TU)` : belNow ? 'belegt, TU offen' : 'nicht belegt';
-    cows.push({ a, r, adds, updates, text, soll, take: adds.length + updates.length > 0 });
+    cows.push({ a, r, adds, updates, text, soll, changed: adds.length + updates.length > 0, take: !st.off.has(r.om) });
   }
   return { cows, skipped };
 }
 
-function drawRdvPreview() {
+function rdvSectionHtml() {
   const st = rdvState;
-  setTitle('RDV-Liste');
-  const changed = st.cows.filter(c => c.adds.length || c.updates.length);
-  const same = st.cows.filter(c => !c.adds.length && !c.updates.length);
-  main().innerHTML = `
-    <div class="card"><p><b>${esc(st.fileName || 'RDV-Liste')}</b>: ${st.cows.length} Kühe erkannt.</p>
+  const { cows, skipped } = rdvCows();
+  const changed = cows.filter(c => c.changed);
+  const same = cows.filter(c => !c.changed);
+  return `<div class="card"><p><b>${esc(st.fileName || 'RDV-Liste')}</b>: ${cows.length} Kühe erkannt.</p>
       <p>${changed.length} mit neuen Daten · ${same.length} schon aktuell</p></div>
-    ${changed.length ? `<h2>Wird übernommen</h2>${changed.map(c => `<div class="imp">
-      <label class="check"><input type="checkbox" data-rdv="${st.cows.indexOf(c)}" ${c.take ? 'checked' : ''}>
-      <span><b>${esc(c.a.name || '')}</b> ${omHtml(c.a.om)}<small>${esc(c.text.join(' · '))}<br>Danach: ${esc(c.soll)}</small></span></label></div>`).join('')}` : ''}
+    ${changed.map(c => `<div class="imp">
+      <label class="check"><input type="checkbox" data-rdv="${esc(c.r.om)}" ${c.take ? 'checked' : ''}>
+      <span><b>${esc(c.a.name || '')}</b> ${omHtml(c.a.om)}<small>${esc(c.text.join(' · '))}<br>Danach: ${esc(c.soll)}</small></span></label></div>`).join('')}
     ${same.length ? `<p class="muted small">Schon aktuell: ${same.map(c => esc(c.a.name || shortOm(c.a.om))).join(', ')}</p>` : ''}
-    ${st.skipped.length ? `<p class="muted small">Nicht übernommen: ${st.skipped.map(esc).join(', ')}</p>` : ''}
-    <p class="muted small">Das Sollkalbedatum aus RDV übernimmt die App als erwartete Kalbung. Es bleibt rot, bis du bei der Kuh eine positive TU einträgst, dann wird es grün.</p>
-    <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply" ${changed.length ? '' : 'disabled'}>Übernehmen</button></div>`;
-  $$('[data-rdv]').forEach(c => c.addEventListener('change', () => { st.cows[c.dataset.rdv].take = c.checked; }));
+    ${skipped.length ? `<p class="muted small">Nicht übernommen: ${skipped.map(esc).join(', ')}</p>` : ''}
+    <p class="muted small">Das Sollkalbedatum aus RDV übernimmt die App als erwartete Kalbung. Es bleibt rot, bis du bei der Kuh eine positive TU einträgst, dann wird es grün.</p>`;
+}
+
+function bindRdvChecks() {
+  $$('[data-rdv]').forEach(c => c.addEventListener('change', () => {
+    if (c.checked) rdvState.off.delete(c.dataset.rdv); else rdvState.off.add(c.dataset.rdv);
+  }));
+}
+
+// Schreibt die Kalbungen und Belegungen der angehakten Kühe; liefert eine kurze Zusammenfassung
+async function applyRdv(rows) {
+  const now = Date.now();
+  const out = [];
+  let n = 0;
+  for (const c of rows.cows.filter(x => x.changed && x.take)) {
+    c.adds.forEach(e => out.push({ ...e, id: db.newId(), animalId: c.a.id, note: '', created: now, updated: now }));
+    c.updates.forEach(e => out.push({ ...e, updated: now }));
+    n++;
+  }
+  await db.putMany('events', out);
+  const label = `RDV-Liste: ${n} Kühe, ${out.length} Einträge`;
+  await db.journal('import', null, null, null, label);
+  return label;
+}
+
+function drawRdvPreview() {
+  setTitle('Listen importieren');
+  const anyChange = rdvCows().cows.some(c => c.changed);
+  main().innerHTML = `${rdvSectionHtml()}
+    <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply" ${anyChange ? '' : 'disabled'}>Übernehmen</button></div>`;
+  bindRdvChecks();
   $('#cancel').addEventListener('click', () => { rdvState = null; location.hash = '#/mehr'; });
   $('#apply').addEventListener('click', async () => {
-    const now = Date.now();
-    const out = [];
-    let n = 0;
-    for (const c of st.cows.filter(x => x.take)) {
-      c.adds.forEach(e => out.push({ ...e, id: db.newId(), animalId: c.a.id, note: '', created: now, updated: now }));
-      c.updates.forEach(e => out.push({ ...e, updated: now }));
-      n++;
-    }
-    await db.putMany('events', out);
-    const label = `RDV-Liste: ${n} Kühe, ${out.length} Einträge`;
-    await db.journal('import', null, null, null, label);
+    const label = await applyRdv(rdvCows());
     await reload();
     rdvState = null;
     toast(label);
@@ -1267,10 +1328,9 @@ function stateOf(cow) {
 
 function cowStatusBadge(cow) {
   const st = stateOf(cow);
-  // Soll-Kalbedatum: rot bis zur positiven TU, danach grün
+  // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
   if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
-  if (st.negTu) return badge('TU negativ – neu belegen', 'b-warn');
   if (st.dpp !== null) return badge(`nicht belegt · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
 }
@@ -1523,11 +1583,11 @@ function terminRowHtml(t, today) {
   const when = diff < 0 ? `<span class="warn-text">seit ${-diff} ${-diff === 1 ? 'Tag' : 'Tagen'}</span>` : diff === 0 ? 'heute' : diff === 1 ? 'morgen' : `${weekday(t.date)} ${fmtShort(t.date)}`;
   return `<button class="row" data-t="${esc(t.key)}"><span class="row-icon">${termIcon(t)}</span>
     <span class="row-main"><b>${esc(t.title)}</b>${a ? ` · ${esc(a.name || '')} ${omHtml(a.om)}` : ''}
-    <small>${when} · ${esc(t.detail)}</small></span><span class="row-go">›</span></button>`;
+    <small>${when}${t.kind === 'belegung' ? '<br>' : ' · '}${esc(t.detail)}</small></span><span class="row-go">›</span></button>`;
 }
 
 function termIcon(t) {
-  return { 'beleg-ab': '💉', 'beleg-ziel': '🎯', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
 }
 
 function currentTermine() {
@@ -1544,6 +1604,7 @@ function viewTermine() {
   list.forEach(t => { (groups[t.date] = groups[t.date] || []).push(t); });
   const dayHead = d => { const diff = daysBetween(today, d); return `${diff === 0 ? 'Heute, ' : diff === 1 ? 'Morgen, ' : ''}${weekday(d)} ${fmtDate(d)}`; };
   main().innerHTML = `
+    ${tuDueCows().length ? `<a class="btn btn-primary btn-block" href="#/sammeltu">🔍 TU eintragen (${tuDueCows().length} ${tuDueCows().length === 1 ? 'Kuh' : 'Kühe'})</a>` : ''}
     <div class="chips">${Object.entries(RANGE_LABEL).map(([k, l]) => `<button class="chip ${termRange === k ? 'on' : ''}" data-range="${k}">${l}</button>`).join('')}</div>
     ${overdue.length ? `<h3 class="sec warn-text">Überfällig / noch offen (${overdue.length})</h3><div class="list">${overdue.map(t => terminRowHtml(t, today)).join('')}</div>` : ''}
     ${Object.keys(groups).length ? Object.entries(groups).map(([d, l]) => `<h3 class="sec">${dayHead(d)}</h3><div class="list">${l.map(t => terminRowHtml(t, today)).join('')}</div>`).join('')
@@ -1621,6 +1682,60 @@ async function termPdf(overdue, list) {
   if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
 }
 
+// ---------- Sammel-TU: nach dem Tierarztbesuch mehrere Kühe auf einmal ----------
+// Fällig: belegt, noch keine TU, Belegung mindestens 30 Tage her
+function tuDueCows(today = todayIso()) {
+  return cowsActive().map(c => ({ c, st: stateOf(c) }))
+    .filter(x => x.st.status === 'belegt' && daysBetween(x.st.lastBel.date, today) >= TU_MIN_TAGE)
+    .sort((x, y) => x.st.lastBel.date.localeCompare(y.st.lastBel.date));
+}
+
+function viewSammelTu() {
+  setTitle('TU eintragen');
+  const list = tuDueCows();
+  const choice = {};
+  main().innerHTML = `
+    <a class="back" href="#/termine">‹ Termine</a>
+    ${list.length ? `<div class="card form">
+      <label>Datum der Untersuchung<input type="date" id="tu-date" value="${todayIso()}"></label>
+      <p class="muted small">Bei jeder untersuchten Kuh „trächtig“ oder „leer“ antippen. Kühe ohne Auswahl bleiben offen.</p></div>
+    <div class="list">${list.map(({ c, st }) => `<div class="card tu-row">
+      <div><b>${esc(c.name || '')}</b> ${omHtml(c.om)}</div>
+      <small class="muted">belegt ${fmtDate(st.lastBel.date)} (Tag ${daysBetween(st.lastBel.date, todayIso())})${st.expectedCalving ? ' · Soll-Kalbung ' + fmtDate(st.expectedCalving) : ''}</small>
+      <div class="seg seg-text" data-cow="${esc(c.id)}">
+        <button type="button" data-v="positiv">trächtig</button>
+        <button type="button" data-v="negativ">leer</button>
+        <button type="button" data-v="" class="on">–</button></div></div>`).join('')}</div>
+    <div class="btn-row sticky"><a class="btn" href="#/termine">Abbrechen</a><button class="btn btn-primary" id="tu-save">Speichern</button></div>`
+    : '<p class="muted">Gerade ist bei keiner Kuh eine TU fällig. Fällig ist sie ab Tag 30 nach der Belegung.</p>'}`;
+  $$('.tu-row .seg').forEach(seg => $$('button', seg).forEach(b => b.addEventListener('click', () => {
+    $$('button', seg).forEach(x => x.classList.toggle('on', x === b));
+    choice[seg.dataset.cow] = b.dataset.v;
+  })));
+  if (!$('#tu-save')) return;
+  $('#tu-save').addEventListener('click', async () => {
+    const date = $('#tu-date').value || todayIso();
+    const picked = list.filter(({ c }) => choice[c.id]);
+    if (!picked.length) { toast('Bitte bei mindestens einer Kuh „trächtig“ oder „leer“ antippen.'); return; }
+    const tooEarly = picked.filter(({ st }) => daysBetween(st.lastBel.date, date) < TU_MIN_TAGE);
+    if (tooEarly.length) {
+      toast(`Zu früh für eine TU (unter ${TU_MIN_TAGE} Tagen nach Belegung): ${tooEarly.map(({ c }) => c.name || shortOm(c.om)).join(', ')}`);
+      return;
+    }
+    const now = Date.now();
+    for (const { c } of picked) {
+      const ev = { id: db.newId(), animalId: c.id, type: 'tu', date, result: choice[c.id], note: '', created: now, updated: now };
+      await db.put('events', ev);
+      await db.journal('ereignis', 'events', ev.id, c.id, eventTitle(ev));
+    }
+    await reload();
+    requestPersist();
+    const pos = picked.filter(({ c }) => choice[c.id] === 'positiv').length;
+    toast(`TU gespeichert: ${pos} trächtig, ${picked.length - pos} leer`);
+    location.hash = '#/termine';
+  });
+}
+
 // ---------- Kalbeliste und Fruchtbarkeit ----------
 function kalbelisteData() {
   const rows = cowsActive().map(c => ({ c, st: stateOf(c), kalb: currentCalf(c) }));
@@ -1653,7 +1768,9 @@ function viewKalbeliste() {
   main().innerHTML = `
     <a class="back" href="#/termine">‹ Termine</a>
     <div class="card"><h3>Herde</h3><dl class="facts">
-      <dt>Kühe</dt><dd>${herd.count.traechtig} trächtig · ${herd.count.belegt} belegt · ${herd.count.offen} nicht belegt</dd>
+      <dt>Trächtig (TU positiv)</dt><dd><b class="soll-ok">${herd.count.traechtig}</b></dd>
+      <dt>Belegt, TU offen</dt><dd><b class="soll-open">${herd.count.belegt}</b></dd>
+      <dt>Nicht belegt</dt><dd><b>${herd.count.offen}</b></dd>
       <dt>Ø Zwischenkalbezeit</dt><dd>${herd.zkzLastAvg !== null ? `<b>${herd.zkzLastAvg} Tage</b> (letzte je Kuh)` : '–'}${herd.zkzAvg !== null && herd.zkzAvg !== herd.zkzLastAvg ? `, alle: ${herd.zkzAvg} Tage` : ''}</dd>
       <dt>Ø Belegungen je Trächtigkeit</dt><dd>${herd.versAvg !== null ? herd.versAvg.toFixed(1).replace('.', ',') : '–'}</dd>
     </dl><p class="muted small">Ziel: ${settings.zielZkz} Tage. Die Zwischenkalbezeit rechnet die App aus den Kalbungen und den Geburtsdaten der Kälber.</p></div>
