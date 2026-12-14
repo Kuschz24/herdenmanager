@@ -1,5 +1,5 @@
 // Service Worker: hält die App offline verfügbar und nimmt geteilte Dateien entgegen.
-const VERSION = 'hm-1.0.2';
+const VERSION = 'hm-1.0.3';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/util.js', './js/csv.js', './js/pdf.js', './js/backup.js',
@@ -8,7 +8,11 @@ const FILES = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' holt jede Datei frisch vom Server und nicht aus dem Browser-Zwischenspeicher.
+  // Sonst landet nach einem Update unter Umständen noch die alte Version im Offline-Speicher.
+  e.waitUntil(caches.open(VERSION)
+    .then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
