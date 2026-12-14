@@ -7,7 +7,7 @@ import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.1.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1328,6 +1328,8 @@ function stateOf(cow) {
 
 function cowStatusBadge(cow) {
   const st = stateOf(cow);
+  // Eigene Farbe: Kuh wird nicht mehr belegt (z. B. aus Altersgründen)
+  if (cow.keineBelegung) return badge(`wird nicht mehr belegt${st.expectedCalving ? ' · Kalbung ' + fmtShort(st.expectedCalving) : ''}`, 'b-ende');
   // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
   if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
@@ -1367,15 +1369,16 @@ function reproHtml(a) {
   if (a.role === 'kuh') {
     const st = stateOf(a);
     const facts = [];
-    facts.push(['Stand', `<b>${STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
+    if (a.keineBelegung) facts.push(['Stand', `<b class="ende-text">wird nicht mehr belegt</b>`]);
+    else facts.push(['Stand', `<b>${STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
     if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
     if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
     if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);
-    if (st.status === 'offen' && st.zielDate) {
+    if (st.status === 'offen' && st.zielDate && !a.keineBelegung) {
       const diff = daysBetween(todayIso(), st.zielDate);
       facts.push(['Belegung', `ab ${fmtDate(st.belegAbDate)}, Zieltag ${fmtDate(st.zielDate)} <span class="${diff < 0 ? 'warn-text' : 'muted'}">(${diff >= 0 ? 'in ' + diff : Math.abs(diff) + ' Tage vorbei,'} ${diff >= 0 ? 'Tagen' : 'ZKZ wird länger'})</span>`]);
     }
-    if (st.nextBrunst) facts.push([st.status === 'belegt' ? 'Umrindern möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
+    if (st.nextBrunst && !a.keineBelegung) facts.push([st.status === 'belegt' ? 'Umrindern möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
     if (st.zkzLast !== null) facts.push(['Zwischenkalbezeit', `zuletzt ${st.zkzLast} Tage${st.zkz.length > 1 ? `, Ø ${st.zkzAvg} Tage (${st.zkz.length}×)` : ''}`]);
     if (st.versucheAvg !== null) facts.push(['Belegungen je Trächtigkeit', `Ø ${st.versucheAvg.toFixed(1).replace('.', ',')}`]);
     if (st.fruchtbBehGesamt) facts.push(['Fruchtbarkeitsbehandlungen', `${st.fruchtbBehZyklus} seit Kalbung, ${st.fruchtbBehGesamt} gesamt`]);
@@ -1392,6 +1395,7 @@ function reproHtml(a) {
         <button class="btn" data-new="behandlung">🩺 Behandlung</button>
         <button class="btn" data-new="termin">📌 Termin</button>
       </div>
+      <label class="check-line small ende-line"><input type="checkbox" id="keine-belegung" ${a.keineBelegung ? 'checked' : ''}> Wird nicht mehr belegt${a.keineBelegungDatum ? ` <span class="muted">(seit ${fmtDate(a.keineBelegungDatum)})</span>` : ''}</label>
       <button class="btn-link" id="cow-own">⚙ Werte für diese Kuh${own.length ? ': ' + esc(own.join(', ')) : ' (Standard)'}</button></div>`;
   } else {
     const kastr = a.role === 'kalb' && a.sex === 'M';
@@ -1422,6 +1426,15 @@ function bindRepro(a) {
   $$('[data-new]').forEach(b => b.addEventListener('click', () => editEvent({ animalId: a.id, type: b.dataset.new }, () => viewTier(a.id))));
   $$('[data-ev]').forEach(b => b.addEventListener('click', () => editEvent(events.find(e => e.id === b.dataset.ev), () => viewTier(a.id))));
   if ($('#cow-own')) $('#cow-own').addEventListener('click', () => editCowOwn(a));
+  if ($('#keine-belegung')) $('#keine-belegung').addEventListener('change', async e => {
+    const on = e.target.checked;
+    if (on && !await confirmDlg(`${a.name || shortOm(a.om)} wird nicht mehr belegt? Die Termine für Belegung und Brunst entfallen. Das lässt sich jederzeit wieder ausschalten.`, 'Ja')) { e.target.checked = false; return; }
+    a.keineBelegung = on;
+    a.keineBelegungDatum = on ? todayIso() : '';
+    await saveAnimal(a, on ? 'Wird nicht mehr belegt' : 'Wird wieder belegt');
+    toast(on ? 'Gespeichert: wird nicht mehr belegt' : 'Gespeichert: wird wieder belegt');
+    viewTier(a.id);
+  });
   if ($('#no-kastr')) $('#no-kastr').addEventListener('change', async e => {
     a.keineKastration = e.target.checked;
     await saveAnimal(a, e.target.checked ? 'Kastration entfällt' : 'Kastration geplant');
@@ -1751,7 +1764,8 @@ function kalbelisteData() {
       zkzLastAvg: lastZkz.length ? Math.round(lastZkz.reduce((s, x) => s + x, 0) / lastZkz.length) : null,
       versAvg: vers.length ? vers.reduce((s, x) => s + x, 0) / vers.length : null,
       count: { traechtig: rows.filter(r => r.st.status === 'traechtig').length, belegt: rows.filter(r => r.st.status === 'belegt').length,
-        offen: rows.filter(r => r.st.status === 'offen').length }
+        offen: rows.filter(r => r.st.status === 'offen' && !r.c.keineBelegung).length,
+        ende: rows.filter(r => r.c.keineBelegung).length }
     }
   };
 }
@@ -1771,6 +1785,7 @@ function viewKalbeliste() {
       <dt>Trächtig (TU positiv)</dt><dd><b class="soll-ok">${herd.count.traechtig}</b></dd>
       <dt>Belegt, TU offen</dt><dd><b class="soll-open">${herd.count.belegt}</b></dd>
       <dt>Nicht belegt</dt><dd><b>${herd.count.offen}</b></dd>
+      ${herd.count.ende ? `<dt>Wird nicht mehr belegt</dt><dd><b class="ende-text">${herd.count.ende}</b></dd>` : ''}
       <dt>Ø Zwischenkalbezeit</dt><dd>${herd.zkzLastAvg !== null ? `<b>${herd.zkzLastAvg} Tage</b> (letzte je Kuh)` : '–'}${herd.zkzAvg !== null && herd.zkzAvg !== herd.zkzLastAvg ? `, alle: ${herd.zkzAvg} Tage` : ''}</dd>
       <dt>Ø Belegungen je Trächtigkeit</dt><dd>${herd.versAvg !== null ? herd.versAvg.toFixed(1).replace('.', ',') : '–'}</dd>
     </dl><p class="muted small">Ziel: ${settings.zielZkz} Tage. Die Zwischenkalbezeit rechnet die App aus den Kalbungen und den Geburtsdaten der Kälber.</p></div>

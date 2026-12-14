@@ -202,3 +202,6 @@ h3.sec { margin: 16px 4px 6px; }
 .soll-open { color: var(--red); }
 .ev-failed b { text-decoration: line-through; color: var(--muted); }
 .tu-row .seg { margin-top: 8px; }
+.b-ende { background: #d9dee6; color: #33445a; }
+.ende-text { color: #33445a; }
+.ende-line { margin-top: 10px; }

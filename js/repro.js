@@ -145,16 +145,18 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
 
   for (const cow of act.filter(a => a.role === 'kuh')) {
     const st = cowState(cow, animals, allEvents, set, today);
-    if (st.status === 'offen' && st.lastCalving && !st.negTu) {
+    // Kuh „wird nicht mehr belegt“: keine Termine für Belegung und Brunst
+    const ende = !!cow.keineBelegung;
+    if (!ende && st.status === 'offen' && st.lastCalving && !st.negTu) {
       // Ein Termin „Belegung“, Erinnerung am frühestmöglichen Tag; darunter frühester und optimaler Zeitpunkt
       push({ kind: 'belegung', date: st.belegAbDate, animalId: cow.id, title: 'Belegung',
         detail: `frühestens ${fmtDate(st.belegAbDate)} (Tag ${set.belegAb}) · optimal ${fmtDate(st.zielDate)} (ZKZ ${set.zielZkz})`, open: true, action: 'belegung' });
     }
-    if (st.status === 'offen' && st.negTu) {
+    if (!ende && st.status === 'offen' && st.negTu) {
       push({ kind: 'neu-belegen', date: st.negTu.date, animalId: cow.id, title: 'Neu belegen (TU negativ)',
         detail: 'Eventuell Fruchtbarkeitsbehandlung mit dem Tierarzt besprechen', open: true, action: 'belegung', ref: st.negTu.id });
     }
-    if (st.nextBrunst) {
+    if (!ende && st.nextBrunst) {
       const um = st.status === 'belegt';
       push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
         title: um ? 'Auf Umrindern achten' : 'Brunst beobachten',

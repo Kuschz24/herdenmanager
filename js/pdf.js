@@ -22,7 +22,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
     body: cows.map(c => {
       const k = currentCalf(c);
       const st = stateOf(c);
-      const tr = st.status === 'traechtig' ? 'ja' : st.status === 'belegt' ? 'belegt' : 'nein';
+      const tr = (st.status === 'traechtig' ? 'ja' : st.status === 'belegt' ? 'belegt' : 'nein') + (c.keineBelegung ? ', nicht mehr belegen' : '');
       const wz = wartezeit(c.id);
       return [shortOm(c.om), c.name || '', ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
