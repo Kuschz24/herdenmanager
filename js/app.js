@@ -354,7 +354,7 @@ async function viewTier(id) {
     ['Rasse', esc(a.breed)],
     ['Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? `zugekauft${a.zugang ? ' am ' + fmtDate(a.zugang) : ''}` : ''],
     ['Vater', esc(a.vater)],
-    ['Mutter laut AMA', esc(shortOm(a.motherOm))],
+    ...(a.role === 'kalb' ? damFact(a) : [['Mutter laut AMA', esc(shortOm(a.motherOm))]]),
     ['Info (AMA)', esc(a.info)]
   ].filter(f => f[1]);
 
@@ -446,6 +446,15 @@ async function viewTier(id) {
     viewTier(id);
   });
   $('#delete').addEventListener('click', () => deleteAnimal(a));
+}
+
+// Kälber: Name und Kurznummer der leiblichen Mutter bzw. der Amme
+function damFact(a) {
+  const m = a.damId ? byId[a.damId] : null;
+  const label = a.damType === 'amme' ? 'Amme' : 'Mutter';
+  if (m) return [[label, `${esc(m.name || '')} <span class="om"><b>${esc(shortOm(m.om))}</b></span>`]];
+  if (a.motherOm) return [['Mutter', `<span class="om"><b>${esc(shortOm(a.motherOm))}</b></span> <span class="muted">(nicht im Bestand)</span>`]];
+  return [];
 }
 
 function animalFormHtml(a, isNew) {
