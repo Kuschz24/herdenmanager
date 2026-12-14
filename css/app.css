@@ -172,3 +172,7 @@ a { color: var(--green); }
 .filter .form { margin-top: 10px; }
 .two { display: flex; gap: 8px; }
 .two label { flex: 1; }
+.b-twin { background: #fde7c8; color: #8a4b00; font-size: 13px; }
+.check-line { flex-direction: row !important; align-items: center; gap: 10px !important; color: var(--text) !important; }
+.check-line input { width: 24px; height: 24px; min-height: 0; flex: none; }
+#cow-fields { display: flex; flex-direction: column; gap: 10px; }

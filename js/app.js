@@ -409,6 +409,7 @@ async function viewTier(id) {
     ['Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? `zugekauft${a.zugang ? ' am ' + fmtDate(a.zugang) : ''}` : ''],
     ['Vater', esc(a.vater)],
     ...(a.role === 'kalb' ? damFact(a) : [['Mutter laut AMA', esc(shortOm(a.motherOm))]]),
+    ...(a.role === 'kuh' ? calvingFacts(a) : []),
     ['Info (AMA)', esc(a.info)]
   ].filter(f => f[1]);
 
@@ -502,6 +503,26 @@ async function viewTier(id) {
   $('#delete').addEventListener('click', () => deleteAnimal(a));
 }
 
+// Kuh: geborene Kälber gesamt (vor dem Zugang + bei mir), Zwillingsgeburten
+function calvingStats(cow) {
+  const own = animals.filter(k => k.role === 'kalb' && k.damType !== 'amme' &&
+    (k.damId === cow.id || (k.motherOm && k.motherOm === cow.om)));
+  const byDate = {};
+  own.forEach(k => { if (k.birth) byDate[k.birth] = (byDate[k.birth] || 0) + 1; });
+  const twinsHere = Object.values(byDate).filter(n => n >= 2).length;
+  const before = Number(cow.kaelberVorZugang) || 0;      // auf einem anderen Betrieb geboren
+  const earlier = Number(cow.kaelberStallFrueher) || 0;  // in meinem Stall, aber vor Beginn der App
+  const here = own.length + earlier;
+  return { here, before, total: here + before, twins: twinsHere > 0 || !!cow.zwillingVorZugang };
+}
+
+function calvingFacts(cow) {
+  const st = calvingStats(cow);
+  const out = [['Kälber geboren', `<b>${st.total}</b>${st.before ? ` <span class="muted">(davon ${st.here} in meinem Stall)</span>` : ' <span class="muted">(alle in meinem Stall)</span>'}`]];
+  if (st.twins) out.push(['Zwillinge', badge('Zwillingsgeburt', 'b-twin')]);
+  return out;
+}
+
 // Kälber: Name und Kurznummer der leiblichen Mutter bzw. der Amme
 function damFact(a) {
   const m = a.damId ? byId[a.damId] : null;
@@ -539,6 +560,12 @@ function animalFormHtml(a, isNew) {
       ${vater}
       ${isNew ? `<label>Mutter (nur bei Kälbern)<select name="damId">${opt('', '– keine –', '')}${cows.map(c => opt(c.id, animalLabel(c), '')).join('')}</select></label>
       <label>Kennzeichen<select name="damType">${opt('leiblich', 'leiblich', 'leiblich')}${opt('amme', 'Ammenkalb', '')}</select></label>` : ''}
+      ${a.role === 'kuh' || isNew ? `<div id="cow-fields">
+        <p class="muted small">Frühere Kalbungen, die nicht als Kalb in der App stehen:</p>
+        <label>Kälber auf dem früheren Betrieb (vor dem Zugang)<input type="number" name="kaelberVorZugang" min="0" max="30" inputmode="numeric" value="${esc(a.kaelberVorZugang || '')}" placeholder="0"></label>
+        <label>Kälber in meinem Stall, aber nicht in der App<input type="number" name="kaelberStallFrueher" min="0" max="30" inputmode="numeric" value="${esc(a.kaelberStallFrueher || '')}" placeholder="0"></label>
+        <label class="check-line"><input type="checkbox" name="zwillingVorZugang" ${a.zwillingVorZugang ? 'checked' : ''}> Hatte schon eine Zwillingsgeburt (nicht in der App)</label>
+      </div>` : ''}
       <label>Notiz zum Tier<textarea name="notiz" rows="3">${esc(a.notiz)}</textarea></label>
       <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
     </form>`;
@@ -554,6 +581,7 @@ function editAnimal(a) {
       const syncSex = () => {
         const isCow = roleSel.value === 'kuh';
         $('#sex-field', wrap).style.display = isCow ? 'none' : '';
+        if ($('#cow-fields', wrap)) $('#cow-fields', wrap).style.display = isCow ? '' : 'none';
         if (isCow) $('select[name="sex"]', wrap).value = 'W';
       };
       roleSel.addEventListener('change', syncSex);
@@ -564,6 +592,11 @@ function editAnimal(a) {
       const f = new FormData(e.target);
       const obj = { ...draft, name: f.get('name').trim(), notiz: f.get('notiz').trim() };
       if (f.has('vater')) obj.vater = f.get('vater').trim();
+      if (f.has('kaelberVorZugang')) {
+        obj.kaelberVorZugang = Math.max(0, Number(f.get('kaelberVorZugang')) || 0);
+        obj.kaelberStallFrueher = Math.max(0, Number(f.get('kaelberStallFrueher')) || 0);
+        obj.zwillingVorZugang = f.get('zwillingVorZugang') === 'on';
+      }
       if (!locked) {
         const om = normOm(f.get('om'));
         if (!om) return;
