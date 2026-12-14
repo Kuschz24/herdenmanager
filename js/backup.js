@@ -14,6 +14,12 @@ function blobToDataUrl(blob) {
   });
 }
 
+// Prüfsumme (SHA-256) über den Inhalt, damit Änderungen an der Datei auffallen
+async function sha256(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function dataUrlToBlob(url) {
   const res = await fetch(url);
   return res.blob();
@@ -29,11 +35,12 @@ export async function createBackupFile() {
       thumbData: p.thumb ? await blobToDataUrl(p.thumb) : null });
   }
   const data = {
-    format: FORMAT, version: 1, created: new Date().toISOString(),
+    format: FORMAT, version: 2, created: new Date().toISOString(),
     counts: { animals: animals.length, notes: notes.length, photos: photos.length },
     animals, notes, photos: photosOut, journal,
     meta: meta.filter(m => m.key !== 'lastBackup')
   };
+  data.checksum = await sha256(JSON.stringify(data));
   const name = `herdenmanager-sicherung-${todayIso()}.txt`;
   return new File([JSON.stringify(data)], name, { type: 'text/plain' });
 }
@@ -51,10 +58,18 @@ export async function readBackupFile(file) {
   let data;
   try { data = JSON.parse(text); } catch (e) { throw new Error('Das ist keine Sicherungsdatei des Herdenmanagers.'); }
   if (!data || data.format !== FORMAT) throw new Error('Das ist keine Sicherungsdatei des Herdenmanagers.');
+  // integrity: 'ok' = unverändert, 'changed' = Datei wurde verändert, 'none' = ältere Sicherung ohne Prüfsumme
+  if (!data.checksum) {
+    data.integrity = 'none';
+  } else {
+    const { checksum, ...rest } = data;
+    data.integrity = (await sha256(JSON.stringify(rest))) === checksum ? 'ok' : 'changed';
+  }
   return data;
 }
 
 export async function restoreBackup(data) {
+  delete data.integrity;
   const photos = [];
   for (const p of data.photos || []) {
     const { blobData, thumbData, ...rest } = p;
