@@ -272,19 +272,21 @@ function animalRow(a) {
   let sub = [];
   if (a.role === 'kuh') {
     const k = currentCalf(a);
-    sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Amme', 'b-amme') : ''}` : 'kein Kalb');
+    sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}` : 'kein Kalb');
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
     sub.push(ageText(a.birth));
-    sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))} ${a.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}` : 'Mutter offen');
+    // leiblich ist der Normalfall und wird nicht angezeigt, nur Ammenkälber werden markiert
+    if (a.damType === 'amme') sub.push(m ? `Amme: ${esc(m.name || shortOm(m.om))}` : 'Amme offen');
+    else sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))}` : 'Mutter offen');
   } else {
     sub.push(ageText(a.birth));
   }
   if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
-    <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}
+    <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}${a.role === 'kalb' && a.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}
       <small>${sub.join(' · ')}</small></span>
     <span class="row-go">›</span></a>`;
 }
@@ -361,7 +363,7 @@ async function viewTier(id) {
     const kids = calvesOf(a, true);
     family = `<div class="card"><h3>Kälber</h3>${kids.length ? kids.map(k =>
       `<a class="row" href="#/tier/${encodeURIComponent(k.id)}">${sexIcon(k)}
-        <span class="row-main"><b>${esc(k.name || shortOm(k.om))}</b> ${k.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}
+        <span class="row-main"><b>${esc(k.name || shortOm(k.om))}</b> ${k.damType === 'amme' ? badge('Ammenkalb', 'b-amme') : ''}
         ${k.status === 'archiv' ? badge('Archiv', 'b-arch') : ''}<small>geb. ${fmtDate(k.birth)}</small></span><span class="row-go">›</span></a>`).join('')
       : '<p class="muted">Kein Kalb zugeordnet.</p>'}</div>`;
   } else if (a.role === 'kalb') {
