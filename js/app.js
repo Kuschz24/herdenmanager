@@ -5,7 +5,7 @@ import { decodeBytes, parseAmaCsv } from './csv.js';
 import { buildTierlistePdf } from './pdf.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -172,42 +172,45 @@ function resizeImage(file, max, quality = 0.82) {
 // ---------- Router ----------
 function route() {
   closeAllModals();
-  const h = location.hash.replace(/^#\/?/, '') || 'start';
+  const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === (name === 'tier' ? 'tiere' : name)));
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === (name === 'tier' || name === 'start' ? 'tiere' : name)));
   window.scrollTo(0, 0);
-  const views = { start: viewStart, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
+  const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
     import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen };
-  (views[name] || viewStart)(arg ? decodeURIComponent(arg) : undefined);
+  (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
 function setTitle(t) { $('#title').textContent = t; }
 
 // ---------- Start: Zuletzt erfasst + Sicherungs-Erinnerung ----------
-async function viewStart() {
-  setTitle('Herdenmanager');
-  const act = active();
-  const nCows = act.filter(a => a.role === 'kuh').length;
-  const nCalves = act.filter(a => a.role === 'kalb').length;
+// Letzte Buchungen (früher Startseite): die zuletzt erfassten Einträge
+async function viewBuchungen() {
+  setTitle('Letzte Buchungen');
   const count = await db.getMeta('recentCount', 5);
-  const remind = await backupReminderHtml();
   const recent = await recentEntries(count);
   main().innerHTML = `
-    ${remind}
-    <div class="stats">
-      <a class="stat" href="#/tiere/kuh"><b>${nCows}</b><span>Kühe</span></a>
-      <a class="stat" href="#/tiere/kalb"><b>${nCalves}</b><span>Kälber</span></a>
-      <a class="stat" href="#/archiv"><b>${animals.length - act.length}</b><span>im Archiv</span></a>
-    </div>
-    ${animals.length === 0 ? `<div class="card empty">
-      <p><b>Noch keine Tiere erfasst.</b></p>
-      <p>Am schnellsten geht es mit der AMA-Tierliste.</p>
-      <a class="btn btn-primary btn-block" href="#/import">AMA-Tierliste importieren</a></div>` : ''}
-    <h2>Zuletzt erfasst</h2>
     <div class="list" id="recent">${recent.length ? recent.map(recentHtml).join('') :
       '<p class="muted">Noch keine Einträge.</p>'}</div>
     <p class="muted small">Es werden die letzten ${count} Einträge gezeigt. Anzahl unter Mehr → Einstellungen.</p>`;
   $$('#recent [data-j]').forEach(el => el.addEventListener('click', () => openRecent(recent.find(r => r.id === el.dataset.j))));
+}
+
+// Schmaler Hinweisstreifen oben auf der Startseite (Sicherung; ab Etappe 2 auch Termine)
+async function fillStrip() {
+  const el = $('#strip');
+  if (!el) return;
+  const items = [];
+  if (animals.length) {
+    const days = await db.getMeta('backupDays', 7);
+    const last = await lastBackup();
+    const age = last ? Math.floor((Date.now() - last) / 86400000) : null;
+    if (age === null || age >= days) {
+      items.push(`<button class="strip-item" id="backup-now">⚠ ${age === null ? 'Noch keine Sicherung' : `Letzte Sicherung vor ${age} Tagen`} – jetzt sichern ›</button>`);
+    }
+  }
+  el.innerHTML = items.join('');
+  el.hidden = !items.length;
   bindBackupNow();
 }
 
@@ -318,12 +321,19 @@ function viewTiere(roleArg) {
     history.replaceState(null, '', '#/tiere');
   }
   setTitle('Tiere');
+  const act = active();
+  const cnt = { kuh: act.filter(a => a.role === 'kuh').length, kalb: act.filter(a => a.role === 'kalb').length, alle: act.length };
   main().innerHTML = `
+    <div class="strip" id="strip" hidden></div>
+    ${animals.length === 0 ? `<div class="card empty">
+      <p><b>Noch keine Tiere erfasst.</b></p>
+      <p>Am schnellsten geht es mit der AMA-Tierliste.</p>
+      <a class="btn btn-primary btn-block" href="#/import">AMA-Tierliste importieren</a></div>` : ''}
+    <div class="chips">
+      ${['kuh', 'kalb', 'alle'].map(r => `<button class="chip ${listFilter.role === r ? 'on' : ''}" data-role="${r}">${r === 'alle' ? 'Alle' : r === 'kuh' ? 'Kühe' : 'Kälber'} <b>${cnt[r]}</b></button>`).join('')}
+    </div>
     <div class="toolbar">
       <input type="search" id="q" placeholder="Suchen: Name oder Nummer" value="${esc(listFilter.text)}">
-    </div>
-    <div class="chips">
-      ${['alle', 'kuh', 'kalb'].map(r => `<button class="chip ${listFilter.role === r ? 'on' : ''}" data-role="${r}">${r === 'alle' ? 'Alle' : r === 'kuh' ? 'Kühe' : 'Kälber'}</button>`).join('')}
     </div>
     <div class="sortbar">${orderButton(listFilter.order, [['alt', 'Älteste zuerst'], ['jung', 'Jüngste zuerst']])}</div>
     <div class="list" id="tlist"></div>
@@ -343,6 +353,7 @@ function viewTiere(roleArg) {
   $$('.chip').forEach(c => c.addEventListener('click', () => { listFilter.role = c.dataset.role; viewTiere(); }));
   $('#order').addEventListener('click', () => { listFilter.order = listFilter.order === 'alt' ? 'jung' : 'alt'; viewTiere(); });
   $('#add').addEventListener('click', () => editAnimal(null));
+  fillStrip();
 }
 
 function viewArchiv() {
@@ -861,7 +872,7 @@ async function askRestore(file) {
     await restoreBackup(data);
     await reload();
     toast('Sicherung zurückgespielt');
-    location.hash = '#/start';
+    location.hash = '#/tiere';
     route();
   } catch (e) {
     toast(e.message);
