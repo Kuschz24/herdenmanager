@@ -20,6 +20,7 @@ Offline-App fürs Handy (Android) für die Mutterkuhhaltung: Tierkartei, AMA-Imp
 - Ereignisse je Tier: Brunst (nicht genutzt, auch von smaXtec per Hand übernommen), Belegung, Trächtigkeitsuntersuchung, Kalbung (Kalb gleich anlegen), Behandlung mit Wartezeit, Kastration, eigene Termine
 - Fruchtbarkeit je Kuh: Stand (nicht belegt, belegt, trächtig, leer), erwartete Kalbung, Zieltag Belegung, nächste Brunst, Zwischenkalbezeit, Belegungen je Trächtigkeit
 - Termine: automatisch aus den Ereignissen, Reiter „Termine“ (heute, morgen, 7 und 30 Tage) mit PDF, Hinweis auf der Startseite
+- Listen importieren: AMA-Tierliste und RDV-Liste einzeln oder zusammen, gemeinsame Vorschau; Sammel-TU nach dem Tierarztbesuch
 - Kalbeliste mit PDF, Wartezeit-Sperre beim Tier, Tierliste-PDF mit trächtig und erwarteter Kalbung
 - Alle Abstände unter Mehr → Einstellungen, Brunstintervall und Trächtigkeitsdauer auch je Kuh
 
