@@ -28,7 +28,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
         k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–',
         tr, st.expectedCalving ? sollCell(st) : '',
-        (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
+        (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)}  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
     }),
     headStyles: head,
     styles: { fontSize: 8.5, cellPadding: 1.5 },

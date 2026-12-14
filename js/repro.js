@@ -191,10 +191,10 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   }
 
   // Vergebene Schlachttermine der Kälber
-  for (const k of act.filter(a => a.role === 'kalb' && a.schlachtDatum)) {
+  for (const k of act.filter(a => a.schlachtDatum)) {
     const wz = wartezeitBis(k.id, allEvents, today);
     push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: 'Schlachtung',
-      detail: (k.schlachtNotiz || `geb. ${fmtDate(k.birth)}`) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : ''), open: true });
+      detail: (k.schlachtNotiz || (k.role === 'kalb' ? `geb. ${fmtDate(k.birth)}` : 'Kuh')) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : ''), open: true });
   }
 
   // Eigene Termine

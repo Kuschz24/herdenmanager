@@ -7,7 +7,7 @@ import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '2.1.1';
+export const APP_VERSION = '2.2.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -326,7 +326,7 @@ function animalRow(a) {
   else {
     const wz = wartezeitBis(a.id, events);
     if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
-    if (a.role === 'kalb' && a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)}`, 'b-schlacht'));
+    if (a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)}`, 'b-schlacht'));
   }
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
@@ -1398,6 +1398,8 @@ function reproHtml(a) {
       </div>
       <label class="check-line small ende-line"><input type="checkbox" id="keine-belegung" ${a.keineBelegung ? 'checked' : ''}> Wird nicht mehr belegt${a.keineBelegungDatum ? ` <span class="muted">(seit ${fmtDate(a.keineBelegungDatum)})</span>` : ''}</label>
       <button class="btn-link" id="cow-own">⚙ Werte für diese Kuh${own.length ? ': ' + esc(own.join(', ')) : ' (Standard)'}</button></div>`;
+    // Schlachtung einer Kuh ist selten: Karte nur bei „wird nicht mehr belegt“ (oder wenn schon ein Termin steht)
+    if (a.keineBelegung || a.schlachtDatum) html += schlachtCardHtml(a);
   } else {
     const kastr = a.role === 'kalb' && a.sex === 'M';
     if (a.role === 'kalb') html += schlachtCardHtml(a);
@@ -1411,22 +1413,46 @@ function reproHtml(a) {
   return html;
 }
 
-// Kalb: vergebener Schlachttermin (z. B. aus der Anmeldung in der RZapp)
+// Schlachttermin von Kalb oder Kuh (Kuh nur, wenn sie nicht mehr belegt wird). Es wird nur gewarnt, Speichern bleibt möglich.
+// Ergebnis: [{ text, animalId? }] – animalId: Knopf „zum Kalb“
 function schlachtWarnings(a, date) {
   const w = [];
   const wz = wartezeitBis(a.id, events);
-  if (wz && date <= wz) w.push(`liegt in der Wartezeit (bis ${fmtDate(wz)})`);
-  if (a.birth && date > addDays(a.birth, 365)) w.push(`Kalb ist dann älter als ein Jahr (1 Jahr am ${fmtDate(addDays(a.birth, 365))})`);
+  if (wz && date <= wz) w.push({ text: `Der Termin liegt in der Wartezeit (bis ${fmtDate(wz)}).` });
+  if (a.role === 'kalb') {
+    if (a.birth && date > addDays(a.birth, 365)) w.push({ text: `Das Kalb ist dann älter als ein Jahr (1 Jahr am ${fmtDate(addDays(a.birth, 365))}).` });
+    const m = a.damId ? byId[a.damId] : null;
+    if (m && m.status !== 'archiv' && m.schlachtDatum && date >= m.schlachtDatum) {
+      w.push({ text: `Die ${a.damType === 'amme' ? 'Amme' : 'Mutter'} ${m.name || shortOm(m.om)} wird schon am ${fmtDate(m.schlachtDatum)} geschlachtet. Das Kalb muss vorher weg.`, animalId: m.id });
+    }
+  }
+  if (a.role === 'kuh') {
+    const st = stateOf(a);
+    if (st.expectedCalving && date < st.expectedCalving) {
+      w.push({ text: st.status === 'traechtig'
+        ? `Die Kuh ist am Schlachttag TRÄCHTIG (Kalbung erwartet ${fmtDate(st.expectedCalving)}).`
+        : `Die Kuh ist am Schlachttag BELEGT, eine Trächtigkeit ist möglich (TU offen, Soll-Kalbung ${fmtDate(st.expectedCalving)}).` });
+    }
+    for (const k of calvesOf(a)) {
+      const name = `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Ammenkalb)' : ''}`;
+      if (!k.schlachtDatum) w.push({ text: `Das Kalb ${name} hat noch KEINEN Schlachttermin. Es muss vor der Kuh weg.`, animalId: k.id });
+      else if (k.schlachtDatum >= date) w.push({ text: `Das Kalb ${name} wird erst am ${fmtDate(k.schlachtDatum)} geschlachtet, also nicht vor der Kuh.`, animalId: k.id });
+    }
+  }
   return w;
+}
+
+function warnListHtml(warn) {
+  return warn.map(x => `<div class="warn-item"><b>⚠ ${esc(x.text)}</b>${x.animalId ? ` <a class="btn btn-small" href="#/tier/${encodeURIComponent(x.animalId)}">${byId[x.animalId] && byId[x.animalId].role === 'kuh' ? 'Zur Kuh' : 'Zum Kalb'} ›</a>` : ''}</div>`).join('');
 }
 
 function schlachtCardHtml(a) {
   const d = a.schlachtDatum;
   const warn = d ? schlachtWarnings(a, d) : [];
   return `<div class="card ${warn.length ? 'stop' : ''}"><h3>Schlachtung</h3>
-    ${d ? `<p><b>Schlachttermin: ${weekday(d)} ${fmtDate(d)}</b>${a.birth ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
+    ${d ? `<p><b>Schlachttermin: ${weekday(d)} ${fmtDate(d)}</b>${a.birth && a.role === 'kalb' ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
       ${a.schlachtNotiz ? `<p class="pre small">${esc(a.schlachtNotiz)}</p>` : ''}
-      ${warn.map(x => `<p class="small"><b>⚠ ${esc(x)}</b></p>`).join('')}`
+      ${warnListHtml(warn)}`
       : '<p class="muted">Noch kein Schlachttermin vergeben.</p>'}
     <button class="btn btn-block" id="schlacht-edit">${d ? 'Schlachttermin ändern' : 'Schlachttermin eintragen'}</button></div>`;
 }
@@ -1434,19 +1460,27 @@ function schlachtCardHtml(a) {
 function editSchlacht(a) {
   modal(`<h2>Schlachttermin: ${esc(a.name || shortOm(a.om))}</h2><form id="slf" class="form">
     <label>Datum<input type="date" name="datum" value="${esc(a.schlachtDatum || '')}"></label>
-    <label>Notiz (optional)<textarea name="notiz" rows="2" placeholder="z. B. Sammeltransport, Schlachthof">${esc(a.schlachtNotiz || '')}</textarea></label>
-    <p class="muted small" id="sl-warn"></p>
+    <label>Notiz (optional)<textarea name="notiz" rows="2" placeholder="z. B. Sammeltransport, Schlachthof${a.role === 'kuh' ? ', Grund' : ''}">${esc(a.schlachtNotiz || '')}</textarea></label>
+    <div id="sl-warn"></div>
     <div class="btn-row">${a.schlachtDatum ? '<button type="button" class="btn btn-danger-outline" id="sl-del">Entfernen</button>' : ''}
       <button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
   </form>`, (wrap, close) => {
     const inp = $('input[name="datum"]', wrap);
-    const showWarn = () => { $('#sl-warn', wrap).innerHTML = inp.value ? schlachtWarnings(a, inp.value).map(x => `<b class="warn-text">⚠ ${esc(x)}</b>`).join('<br>') : ''; };
+    const showWarn = () => {
+      const w = inp.value ? schlachtWarnings(a, inp.value) : [];
+      $('#sl-warn', wrap).innerHTML = w.length ? `<div class="card stop">${warnListHtml(w)}</div>` : '';
+    };
     inp.addEventListener('change', showWarn);
+    inp.addEventListener('input', showWarn);
     showWarn();
     $('#slf', wrap).addEventListener('submit', async e => {
       e.preventDefault();
       const f = new FormData(e.target);
-      a.schlachtDatum = f.get('datum') || '';
+      const datum = f.get('datum') || '';
+      const w = datum ? schlachtWarnings(a, datum) : [];
+      // Nur warnen, aber unmissverständlich: Speichern erst nach ausdrücklicher Bestätigung
+      if (w.length && !await confirmDlg(`ACHTUNG – ${w.map(x => x.text).join(' ')} Trotzdem speichern (z. B. Notschlachtung)?`, 'Trotzdem speichern', true)) return;
+      a.schlachtDatum = datum;
       a.schlachtNotiz = String(f.get('notiz') || '').trim();
       await saveAnimal(a, a.schlachtDatum ? `Schlachttermin ${fmtDate(a.schlachtDatum)}` : 'Schlachttermin entfernt');
       close();
