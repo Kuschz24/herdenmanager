@@ -40,12 +40,13 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
   doc.text('Kälber', 14, y);
   doc.autoTable({
     startY: y + 2,
-    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter / Amme', 'Nächster Termin']],
+    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter / Amme', 'Schlachtung', 'Nächster Termin']],
     body: calves.map(k => {
       const m = k.damId ? byId[k.damId] : null;
       const wz = wartezeit(k.id);
       return [shortOm(k.om), k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
         (m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–')) + (k.damType === 'amme' ? ' (Amme)' : ''),
+        k.schlachtDatum ? fmtDate(k.schlachtDatum) : '',
         (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(k.id)];
     }),
     headStyles: head,

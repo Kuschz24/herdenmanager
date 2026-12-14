@@ -326,6 +326,7 @@ function animalRow(a) {
   else {
     const wz = wartezeitBis(a.id, events);
     if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
+    if (a.role === 'kalb' && a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)}`, 'b-schlacht'));
   }
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
@@ -1399,6 +1400,7 @@ function reproHtml(a) {
       <button class="btn-link" id="cow-own">⚙ Werte für diese Kuh${own.length ? ': ' + esc(own.join(', ')) : ' (Standard)'}</button></div>`;
   } else {
     const kastr = a.role === 'kalb' && a.sex === 'M';
+    if (a.role === 'kalb') html += schlachtCardHtml(a);
     html += `<div class="card"><h3>Eintragen</h3><div class="ev-btns">
       <button class="btn" data-new="behandlung">🩺 Behandlung</button>
       ${kastr ? '<button class="btn" data-new="kastration">✂️ Kastration</button>' : ''}
@@ -1407,6 +1409,58 @@ function reproHtml(a) {
       </div>`;
   }
   return html;
+}
+
+// Kalb: vergebener Schlachttermin (z. B. aus der Anmeldung in der RZapp)
+function schlachtWarnings(a, date) {
+  const w = [];
+  const wz = wartezeitBis(a.id, events);
+  if (wz && date <= wz) w.push(`liegt in der Wartezeit (bis ${fmtDate(wz)})`);
+  if (a.birth && date > addDays(a.birth, 365)) w.push(`Kalb ist dann älter als ein Jahr (1 Jahr am ${fmtDate(addDays(a.birth, 365))})`);
+  return w;
+}
+
+function schlachtCardHtml(a) {
+  const d = a.schlachtDatum;
+  const warn = d ? schlachtWarnings(a, d) : [];
+  return `<div class="card ${warn.length ? 'stop' : ''}"><h3>Schlachtung</h3>
+    ${d ? `<p><b>Schlachttermin: ${weekday(d)} ${fmtDate(d)}</b>${a.birth ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
+      ${a.schlachtNotiz ? `<p class="pre small">${esc(a.schlachtNotiz)}</p>` : ''}
+      ${warn.map(x => `<p class="small"><b>⚠ ${esc(x)}</b></p>`).join('')}`
+      : '<p class="muted">Noch kein Schlachttermin vergeben.</p>'}
+    <button class="btn btn-block" id="schlacht-edit">${d ? 'Schlachttermin ändern' : 'Schlachttermin eintragen'}</button></div>`;
+}
+
+function editSchlacht(a) {
+  modal(`<h2>Schlachttermin: ${esc(a.name || shortOm(a.om))}</h2><form id="slf" class="form">
+    <label>Datum<input type="date" name="datum" value="${esc(a.schlachtDatum || '')}"></label>
+    <label>Notiz (optional)<textarea name="notiz" rows="2" placeholder="z. B. Sammeltransport, Schlachthof">${esc(a.schlachtNotiz || '')}</textarea></label>
+    <p class="muted small" id="sl-warn"></p>
+    <div class="btn-row">${a.schlachtDatum ? '<button type="button" class="btn btn-danger-outline" id="sl-del">Entfernen</button>' : ''}
+      <button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
+  </form>`, (wrap, close) => {
+    const inp = $('input[name="datum"]', wrap);
+    const showWarn = () => { $('#sl-warn', wrap).innerHTML = inp.value ? schlachtWarnings(a, inp.value).map(x => `<b class="warn-text">⚠ ${esc(x)}</b>`).join('<br>') : ''; };
+    inp.addEventListener('change', showWarn);
+    showWarn();
+    $('#slf', wrap).addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      a.schlachtDatum = f.get('datum') || '';
+      a.schlachtNotiz = String(f.get('notiz') || '').trim();
+      await saveAnimal(a, a.schlachtDatum ? `Schlachttermin ${fmtDate(a.schlachtDatum)}` : 'Schlachttermin entfernt');
+      close();
+      toast('Gespeichert');
+      viewTier(a.id);
+    });
+    if ($('#sl-del', wrap)) $('#sl-del', wrap).addEventListener('click', async () => {
+      a.schlachtDatum = '';
+      a.schlachtNotiz = '';
+      await saveAnimal(a, 'Schlachttermin entfernt');
+      close();
+      viewTier(a.id);
+    });
+  });
 }
 
 function eventsCardHtml(a) {
@@ -1426,6 +1480,7 @@ function bindRepro(a) {
   $$('[data-new]').forEach(b => b.addEventListener('click', () => editEvent({ animalId: a.id, type: b.dataset.new }, () => viewTier(a.id))));
   $$('[data-ev]').forEach(b => b.addEventListener('click', () => editEvent(events.find(e => e.id === b.dataset.ev), () => viewTier(a.id))));
   if ($('#cow-own')) $('#cow-own').addEventListener('click', () => editCowOwn(a));
+  if ($('#schlacht-edit')) $('#schlacht-edit').addEventListener('click', () => editSchlacht(a));
   if ($('#keine-belegung')) $('#keine-belegung').addEventListener('change', async e => {
     const on = e.target.checked;
     if (on && !await confirmDlg(`${a.name || shortOm(a.om)} wird nicht mehr belegt? Die Termine für Belegung und Brunst entfallen. Das lässt sich jederzeit wieder ausschalten.`, 'Ja')) { e.target.checked = false; return; }
@@ -1600,7 +1655,7 @@ function terminRowHtml(t, today) {
 }
 
 function termIcon(t) {
-  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚' }[t.kind] || '📅';
 }
 
 function currentTermine() {
@@ -1815,7 +1870,7 @@ function sollCell(st) {
 // Nächster Termin eines Tieres (für die Tierliste)
 function nextTerminOf(animalId, all) {
   const today = todayIso();
-  const t = all.find(x => x.animalId === animalId && x.kind !== 'wartezeit' && !doneTermine[x.key] && (x.date >= today || x.open));
+  const t = all.find(x => x.animalId === animalId && x.kind !== 'wartezeit' && x.kind !== 'schlachtung' && !doneTermine[x.key] && (x.date >= today || x.open));
   return t ? `${t.title.replace('Trächtigkeitsuntersuchung', 'TU')} ${fmtShort(t.date)}` : '';
 }
 

@@ -190,6 +190,13 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
       detail: `${e.mittel || e.art || 'Behandlung'} vom ${fmtShort(e.date)}`, open: false, ref: e.id });
   }
 
+  // Vergebene Schlachttermine der Kälber
+  for (const k of act.filter(a => a.role === 'kalb' && a.schlachtDatum)) {
+    const wz = wartezeitBis(k.id, allEvents, today);
+    push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: 'Schlachtung',
+      detail: (k.schlachtNotiz || `geb. ${fmtDate(k.birth)}`) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : ''), open: true });
+  }
+
   // Eigene Termine
   for (const e of allEvents) {
     if (e.type !== 'termin' || e.erledigt) continue;
