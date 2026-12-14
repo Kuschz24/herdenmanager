@@ -5,7 +5,7 @@ import { decodeBytes, parseAmaCsv } from './csv.js';
 import { buildTierlistePdf } from './pdf.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.2.2';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -277,16 +277,11 @@ function animalRow(a) {
   // Im Archiv: Alter beim Abgang
   const ageAt = a.status === 'archiv' && a.abgang && a.abgang.datum ? a.abgang.datum : undefined;
   if (a.role === 'kuh') {
-    const k = currentCalf(a);
     if (a.birth) sub.push(ageText(a.birth, ageAt));
-    sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}` : 'kein Kalb');
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
-    const m = a.damId ? byId[a.damId] : null;
+    // Mutter/Amme stehen im Datenblatt; in der Übersicht nur das Schild „Ammenkalb“
     sub.push(ageText(a.birth, ageAt));
-    // leiblich ist der Normalfall und wird nicht angezeigt, nur Ammenkälber werden markiert
-    if (a.damType === 'amme') sub.push(m ? `Amme: ${esc(m.name || shortOm(m.om))}` : 'Amme offen');
-    else sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))}` : 'Mutter offen');
   } else {
     sub.push(ageText(a.birth, ageAt));
   }
@@ -418,9 +413,11 @@ async function viewTier(id) {
     ['Geschlecht', a.role === 'kuh' ? '' : `${a.sex ? sexIcon(a) : ''} ${esc(sexText(a.sex))}`],
     ['Geburt', a.birth ? `${fmtDate(a.birth)} <span class="muted">(${ageText(a.birth)})</span>` : ''],
     ['Rasse', esc(a.breed)],
+    ...(a.role === 'kalb' && a.damType === 'amme' ? [['Zugangsdatum', fmtDate(a.ammeZukaufDatum || a.zugang) || '<span class="muted">noch nicht erfasst</span>']] : []),
     ['Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? `zugekauft${a.zugang ? ' am ' + fmtDate(a.zugang) : ''}` : ''],
     ['Vater', esc(a.vater)],
     ...(a.role === 'kalb' ? damFact(a) : [['Mutter laut AMA', esc(shortOm(a.motherOm))]]),
+    ...(a.role === 'kuh' ? currentCalfFact(a) : []),
     ...(a.role === 'kuh' ? calvingFacts(a) : []),
     ['Info (AMA)', esc(a.info)]
   ].filter(f => f[1]);
@@ -528,6 +525,12 @@ function calvingStats(cow) {
   const earlier = Number(cow.kaelberStallFrueher) || 0;  // in meinem Stall, aber vor Beginn der App
   const here = own.length + earlier;
   return { here, before, total: here + before, twins: twinsHere > 0 || !!cow.zwillingVorZugang };
+}
+
+function currentCalfFact(cow) {
+  // alle Kälber, die derzeit bei der Kuh sind (leiblich und Amme)
+  const kids = calvesOf(cow);
+  return [[kids.length > 1 ? 'Kälber' : 'Kalb', kids.length ? kids.map(k => `${esc(k.name || '')} <span class="om"><b>${esc(shortOm(k.om))}</b></span>${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}`).join('<br>') : '<span class="muted">kein Kalb</span>']];
 }
 
 function calvingFacts(cow) {
