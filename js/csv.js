@@ -1,0 +1,85 @@
+// Einlesen der AMA-Tierliste (CSV, Semikolon). Erkennt die Spalten an der Kopfzeile.
+import { parseDate, normOm } from './util.js';
+
+export function decodeBytes(buf) {
+  const bytes = new Uint8Array(buf);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^﻿/, '');
+  } catch (e) {
+    // Excel speichert unter Windows oft in Windows-1252
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+function splitLine(line, delim) {
+  const out = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) {
+      if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (c === '"') q = false;
+      else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === delim) { out.push(cur); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out.map(s => s.trim());
+}
+
+const norm = s => s.toLowerCase().replace(/[^a-zäöüß]/g, '');
+
+function findCol(header, tests) {
+  return header.findIndex(h => tests.some(t => norm(h).includes(t)));
+}
+
+export function parseAmaCsv(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim() !== '');
+  if (!lines.length) throw new Error('Die Datei ist leer.');
+  const first = lines[0];
+  const delim = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const header = splitLine(first, delim);
+  const col = {
+    info: findCol(header, ['info']),
+    om: findCol(header, ['ohrmarke', 'lom']),
+    birth: findCol(header, ['geburt']),
+    sex: findCol(header, ['geschl']),
+    breed: findCol(header, ['rasse']),
+    mother: findCol(header, ['ommutter', 'mutter']),
+    zugang: findCol(header, ['zugang', 'nachzucht'])
+  };
+  if (col.om < 0) throw new Error('Keine Spalte „Ohrmarke“ gefunden. Ist das die Tierliste aus eAMA?');
+  // "OM-Mutter" darf nicht als Ohrmarke erkannt werden
+  if (col.om === col.mother) {
+    col.om = header.findIndex((h, i) => i !== col.mother && norm(h).includes('ohrmarke'));
+  }
+  const rows = [];
+  const problems = [];
+  for (let i = 1; i < lines.length; i++) {
+    const f = splitLine(lines[i], delim);
+    const get = k => (col[k] >= 0 ? (f[col[k]] || '') : '');
+    const omName = get('om');
+    if (!omName) continue;
+    const m = omName.match(/^\s*([A-Za-z]{2}\s*[\d\s]+)\s*(?:-\s*(.*))?$/);
+    const om = normOm(m ? m[1] : omName);
+    const name = m && m[2] ? m[2].trim() : '';
+    if (!/^[A-Z]{2}\d{6,}$/.test(om)) { problems.push(`Zeile ${i + 1}: Ohrmarke „${omName}“ nicht erkannt`); continue; }
+    const sexRaw = get('sex').toUpperCase();
+    const zug = get('zugang');
+    rows.push({
+      line: i + 1,
+      info: get('info'),
+      om,
+      name,
+      birth: parseDate(get('birth')),
+      sex: sexRaw.startsWith('M') ? 'M' : sexRaw.startsWith('W') ? 'W' : '',
+      breed: get('breed'),
+      motherOm: normOm(get('mother')),
+      origin: /nachzucht/i.test(zug) ? 'nachzucht' : (parseDate(zug) ? 'zukauf' : ''),
+      zugang: parseDate(zug)
+    });
+  }
+  return { rows, problems, header };
+}

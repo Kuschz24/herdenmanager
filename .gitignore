@@ -1,0 +1,5 @@
+# Keine echten Daten ins Repository
+*.csv
+*.xlsx
+herdenmanager-sicherung-*
+node_modules/

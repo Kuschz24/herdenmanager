@@ -1,0 +1,71 @@
+// Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
+import { fmtDate, ageText, todayIso, sexText } from './util.js';
+
+export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const today = todayIso();
+  doc.setFontSize(16);
+  doc.text('Tierliste', 14, 16);
+  doc.setFontSize(10);
+  doc.text(`Stand ${fmtDate(today)}   ·   ${cows.length} Kühe   ·   ${calves.length} Kälber` +
+    (others.length ? `   ·   ${others.length} weitere` : ''), 14, 23);
+
+  const head = { fillColor: [46, 110, 58], textColor: 255, fontStyle: 'bold' };
+  let y = 29;
+
+  doc.setFontSize(12);
+  doc.text('Kühe', 14, y + 4);
+  doc.autoTable({
+    startY: y + 6,
+    head: [['Ohrmarke', 'Name', 'Rasse', 'Geburt', 'Alter', 'Zitzen', 'Kalb']],
+    body: cows.map(c => {
+      const k = currentCalf(c);
+      return [c.om, c.name || '', c.breed || '', fmtDate(c.birth), ageText(c.birth, today),
+        c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
+        k ? `${k.name || k.om}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–'];
+    }),
+    headStyles: head,
+    styles: { fontSize: 9, cellPadding: 1.6 },
+    columnStyles: { 0: { fontStyle: 'bold' }, 5: { halign: 'center' } }
+  });
+
+  y = doc.lastAutoTable.finalY + 8;
+  doc.setFontSize(12);
+  doc.text('Kälber', 14, y);
+  doc.autoTable({
+    startY: y + 2,
+    head: [['Ohrmarke', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter', 'leiblich/Amme']],
+    body: calves.map(k => {
+      const m = k.damId ? byId[k.damId] : null;
+      return [k.om, k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
+        m ? (m.name || m.om) : (k.motherOm || '–'),
+        k.damType === 'amme' ? 'Amme' : (m ? 'leiblich' : '')];
+    }),
+    headStyles: head,
+    styles: { fontSize: 9, cellPadding: 1.6 },
+    columnStyles: { 0: { fontStyle: 'bold' } }
+  });
+
+  if (others.length) {
+    y = doc.lastAutoTable.finalY + 8;
+    doc.setFontSize(12);
+    doc.text('Weitere Tiere', 14, y);
+    doc.autoTable({
+      startY: y + 2,
+      head: [['Ohrmarke', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Rasse']],
+      body: others.map(a => [a.om, a.name || '', sexText(a.sex), fmtDate(a.birth), ageText(a.birth, today), a.breed || '']),
+      headStyles: head,
+      styles: { fontSize: 9, cellPadding: 1.6 }
+    });
+  }
+
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(120);
+    doc.text(`Herdenmanager · ${fmtDate(today)} · Seite ${i}/${pages}`, 14, 290);
+  }
+  return doc.output('blob');
+}
