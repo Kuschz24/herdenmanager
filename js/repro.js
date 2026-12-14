@@ -1,0 +1,194 @@
+// Etappe 2: Fruchtbarkeit, Wartezeiten und Termine.
+// Reine Berechnungen ohne Anzeige: bekommt Tiere, Ereignisse und Einstellungen, liefert Zustand und Termine.
+import { addDays, daysBetween, todayIso, fmtDate, fmtShort } from './util.js';
+
+// Standardwerte, alle unter Mehr → Einstellungen änderbar
+export const DEFAULTS = {
+  tragezeit: 288,        // Tage Trächtigkeit
+  tuTage: 35,            // Trächtigkeitsuntersuchung … Tage nach Belegung
+  kalbVorwarnung: 14,    // Tage vor der erwarteten Kalbung
+  brunstIntervall: 21,   // Tage, je Kuh änderbar
+  brunstVorlauf: 2,      // Tage vor der erwarteten Brunst erinnern
+  belegAb: 40,           // frühestens ab Tag … nach der Kalbung belegen
+  zielZkz: 365,          // Ziel-Zwischenkalbezeit
+  kastrationWochen: 2    // Erinnerung Kastration im Alter von … Wochen
+};
+
+export const EVENT_TYPES = {
+  brunst: { label: 'Brunst', icon: '💗' },
+  belegung: { label: 'Belegung', icon: '💉' },
+  tu: { label: 'Trächtigkeitsuntersuchung', short: 'TU', icon: '🔍' },
+  kalbung: { label: 'Kalbung', icon: '🐣' },
+  behandlung: { label: 'Behandlung', icon: '🩺' },
+  kastration: { label: 'Kastration', icon: '✂️' },
+  termin: { label: 'Eigener Termin', icon: '📌' }
+};
+
+export const BEHANDLUNG_ARTEN = ['Tierarzt-Behandlung', 'Medikament', 'Fruchtbarkeitsbehandlung', 'Impfung', 'Entwurmung', 'Klauenpflege', 'Sonstiges'];
+
+const byDate = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.created || 0) - (b.created || 0);
+
+export function eventsOf(events, animalId) {
+  return events.filter(e => e.animalId === animalId).sort(byDate);
+}
+
+// Kalbedaten einer Kuh: eingetragene Kalbungen und Geburtsdaten ihrer leiblichen Kälber (auch im Archiv).
+// Zwillinge oder doppelte Einträge innerhalb von 3 Tagen zählen als eine Kalbung.
+export function calvingDates(cow, animals, evs) {
+  const dates = evs.filter(e => e.type === 'kalbung').map(e => e.date);
+  animals.filter(k => k.role === 'kalb' && k.damType !== 'amme' && k.birth &&
+    (k.damId === cow.id || (k.motherOm && k.motherOm === cow.om))).forEach(k => dates.push(k.birth));
+  const sorted = [...new Set(dates.filter(Boolean))].sort();
+  const out = [];
+  for (const d of sorted) {
+    if (out.length && daysBetween(out[out.length - 1], d) <= 3) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+// Zustand einer Kuh im aktuellen Zyklus (seit der letzten Kalbung)
+export function cowState(cow, animals, allEvents, set, today = todayIso()) {
+  const evs = eventsOf(allEvents, cow.id);
+  const calvings = calvingDates(cow, animals, evs);
+  const lastCalving = calvings[calvings.length - 1] || null;
+  const cyc = evs.filter(e => !lastCalving || e.date > lastCalving);
+  const belegungen = cyc.filter(e => e.type === 'belegung');
+  const lastBel = belegungen[belegungen.length - 1] || null;
+  const tu = lastBel ? cyc.filter(e => e.type === 'tu' && e.date >= lastBel.date).pop() || null : null;
+  const tragezeit = Number(cow.tragezeit) || set.tragezeit;
+  const intervall = Number(cow.brunstIntervall) || set.brunstIntervall;
+
+  let status = 'offen';
+  if (lastBel) status = tu ? (tu.result === 'negativ' ? 'leer' : 'traechtig') : 'belegt';
+
+  const expectedCalving = (status === 'belegt' || status === 'traechtig') ? addDays(lastBel.date, tragezeit) : null;
+  const dpp = lastCalving ? daysBetween(lastCalving, today) : null;
+  const belegAbDate = lastCalving ? addDays(lastCalving, set.belegAb) : null;
+  const zielDate = lastCalving ? addDays(lastCalving, set.zielZkz - tragezeit) : null;
+
+  // Nächste erwartete Brunst
+  let nextBrunst = null;
+  const lastHeat = cyc.filter(e => e.type === 'brunst' || e.type === 'belegung').pop() || null;
+  if (lastHeat && status !== 'traechtig') {
+    if (status === 'belegt') {
+      // nach der Belegung: einmal auf Umrindern achten
+      nextBrunst = addDays(lastHeat.date, intervall);
+    } else {
+      // offen oder leer: im Brunstrhythmus weiterrechnen, bis das Datum nicht mehr als den Vorlauf zurückliegt
+      let d = addDays(lastHeat.date, intervall);
+      let guard = 0;
+      while (daysBetween(d, today) > set.brunstVorlauf + 1 && guard++ < 40) d = addDays(d, intervall);
+      nextBrunst = d;
+    }
+  }
+
+  // Zwischenkalbezeiten
+  const zkz = [];
+  for (let i = 1; i < calvings.length; i++) zkz.push(daysBetween(calvings[i - 1], calvings[i]));
+  const zkzAvg = zkz.length ? Math.round(zkz.reduce((s, x) => s + x, 0) / zkz.length) : null;
+
+  // Belegungsversuche je Trächtigkeit: Belegungen zwischen zwei Kalbungen (abgeschlossene Zyklen)
+  const versuche = [];
+  for (let i = 1; i < calvings.length; i++) {
+    const n = evs.filter(e => e.type === 'belegung' && e.date > calvings[i - 1] && e.date <= calvings[i]).length;
+    if (n) versuche.push(n);
+  }
+  const fruchtbBeh = evs.filter(e => e.type === 'behandlung' && e.art === 'Fruchtbarkeitsbehandlung');
+
+  return {
+    status, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
+    expectedCalving, vorlaeufig: status === 'belegt', nextBrunst, zkz, zkzLast: zkz[zkz.length - 1] ?? null, zkzAvg,
+    versuche, versucheAvg: versuche.length ? versuche.reduce((s, x) => s + x, 0) / versuche.length : null,
+    fruchtbBehZyklus: fruchtbBeh.filter(e => !lastCalving || e.date > lastCalving).length,
+    fruchtbBehGesamt: fruchtbBeh.length
+  };
+}
+
+export const STATUS_TEXT = { offen: 'nicht belegt', leer: 'leer (TU negativ)', belegt: 'belegt', traechtig: 'trächtig' };
+
+// Laufende Wartezeit (essbares Gewebe) eines Tieres: letztes Enddatum ab heute, sonst null
+export function wartezeitBis(animalId, allEvents, today = todayIso()) {
+  let bis = null;
+  for (const e of allEvents) {
+    if (e.animalId !== animalId || e.type !== 'behandlung') continue;
+    const wz = Number(e.wartezeit) || 0;
+    if (wz <= 0) continue;
+    const end = addDays(e.date, wz);
+    if (end >= today && (!bis || end > bis)) bis = end;
+  }
+  return bis;
+}
+
+// Alle Termine berechnen. Ergebnis: [{ key, date, animalId, kind, title, detail, open, action }]
+// open = bleibt als „überfällig“ stehen, bis es erledigt ist
+export function buildTermine(animals, allEvents, set, today = todayIso()) {
+  const out = [];
+  const act = animals.filter(a => a.status !== 'archiv');
+  const push = (t) => { t.key = `${t.kind}:${t.animalId || ''}:${t.date}:${t.ref || ''}`; out.push(t); };
+
+  for (const cow of act.filter(a => a.role === 'kuh')) {
+    const st = cowState(cow, animals, allEvents, set, today);
+    if (st.status === 'offen' && st.lastCalving) {
+      push({ kind: 'beleg-ab', date: st.belegAbDate, animalId: cow.id, title: 'Belegung ab jetzt möglich',
+        detail: `Tag ${set.belegAb} nach der Kalbung · Zieltag ${fmtDate(st.zielDate)}`, open: false, action: 'belegung' });
+      push({ kind: 'beleg-ziel', date: st.zielDate, animalId: cow.id, title: 'Zieltag Belegung',
+        detail: `für ${set.zielZkz} Tage Zwischenkalbezeit`, open: true, action: 'belegung' });
+    }
+    if (st.status === 'leer') {
+      push({ kind: 'neu-belegen', date: st.tu.date, animalId: cow.id, title: 'Neu belegen (TU negativ)',
+        detail: 'Eventuell Fruchtbarkeitsbehandlung mit dem Tierarzt besprechen', open: true, action: 'belegung', ref: st.tu.id });
+    }
+    if (st.nextBrunst) {
+      const um = st.status === 'belegt';
+      push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
+        title: um ? 'Auf Umrindern achten' : 'Brunst beobachten',
+        detail: `Brunst erwartet um ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
+    }
+    if (st.status === 'belegt') {
+      push({ kind: 'tu', date: addDays(st.lastBel.date, set.tuTage), animalId: cow.id, title: 'Trächtigkeitsuntersuchung',
+        detail: `Belegung vom ${fmtDate(st.lastBel.date)}`, open: true, action: 'tu', ref: st.lastBel.id });
+    }
+    if (st.expectedCalving) {
+      const vorl = st.vorlaeufig ? ' (noch nicht bestätigt)' : '';
+      push({ kind: 'kalb-vor', date: addDays(st.expectedCalving, -set.kalbVorwarnung), animalId: cow.id,
+        title: `Kalbung in ${set.kalbVorwarnung} Tagen`, detail: `erwartet am ${fmtDate(st.expectedCalving)}${vorl}`, open: false, action: 'kalbung' });
+      push({ kind: 'kalbung', date: st.expectedCalving, animalId: cow.id, title: 'Kalbung erwartet',
+        detail: `Belegung vom ${fmtDate(st.lastBel.date)}${vorl}`, open: true, action: 'kalbung' });
+    }
+  }
+
+  // Kastration männlicher Kälber
+  for (const k of act.filter(a => a.role === 'kalb' && a.sex === 'M' && a.birth && !a.keineKastration)) {
+    if (allEvents.some(e => e.animalId === k.id && e.type === 'kastration')) continue;
+    push({ kind: 'kastration', date: addDays(k.birth, set.kastrationWochen * 7), animalId: k.id, title: 'Kastration',
+      detail: `geb. ${fmtDate(k.birth)}`, open: true, action: 'kastration' });
+  }
+
+  // Ende der Wartezeit
+  const actIds = new Set(act.map(a => a.id));
+  for (const e of allEvents) {
+    if (e.type !== 'behandlung' || !(Number(e.wartezeit) > 0) || !actIds.has(e.animalId)) continue;
+    push({ kind: 'wartezeit', date: addDays(e.date, Number(e.wartezeit)), animalId: e.animalId, title: 'Wartezeit endet',
+      detail: `${e.mittel || e.art || 'Behandlung'} vom ${fmtShort(e.date)}`, open: false, ref: e.id });
+  }
+
+  // Eigene Termine
+  for (const e of allEvents) {
+    if (e.type !== 'termin' || e.erledigt) continue;
+    if (e.animalId && !actIds.has(e.animalId)) continue;
+    push({ kind: 'termin', date: e.date, animalId: e.animalId || '', title: e.text || 'Termin', detail: e.note || '',
+      open: true, ref: e.id, eventId: e.id });
+  }
+  return out.filter(t => t.date).sort((a, b) => a.date.localeCompare(b.date));
+}
+
+// Termine für einen Bereich. range: heute | morgen | woche | monat
+export function termineInRange(all, done, range, today = todayIso()) {
+  const end = { heute: today, morgen: addDays(today, 1), woche: addDays(today, 7), monat: addDays(today, 30) }[range];
+  const start = range === 'morgen' ? addDays(today, 1) : today;
+  const isDone = t => !!done[t.key];
+  const overdue = range === 'morgen' ? [] : all.filter(t => t.open && t.date < today && !isDone(t));
+  const list = all.filter(t => t.date >= start && t.date <= end && !isDone(t));
+  return { overdue, list };
+}

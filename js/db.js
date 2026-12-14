@@ -1,7 +1,7 @@
 // Datenhaltung am Handy (IndexedDB). Alles bleibt lokal auf dem Gerät.
 const DB_NAME = 'herdenmanager';
-const DB_VERSION = 1;
-export const STORES = ['animals', 'notes', 'photos', 'journal', 'meta'];
+const DB_VERSION = 2;
+export const STORES = ['animals', 'notes', 'photos', 'journal', 'meta', 'events'];
 
 let dbPromise = null;
 
@@ -30,8 +30,17 @@ export function openDb() {
       if (!db.objectStoreNames.contains('meta')) {
         db.createObjectStore('meta', { keyPath: 'key' });
       }
+      // Etappe 2: Ereignisse (Brunst, Belegung, TU, Kalbung, Behandlung, Kastration, eigene Termine)
+      if (!db.objectStoreNames.contains('events')) {
+        const s = db.createObjectStore('events', { keyPath: 'id' });
+        s.createIndex('animalId', 'animalId', { unique: false });
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
   return dbPromise;

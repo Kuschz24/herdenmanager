@@ -26,8 +26,8 @@ async function dataUrlToBlob(url) {
 }
 
 export async function createBackupFile() {
-  const [animals, notes, photos, journal, meta] = await Promise.all(
-    ['animals', 'notes', 'photos', 'journal', 'meta'].map(getAll));
+  const [animals, notes, photos, journal, meta, events] = await Promise.all(
+    ['animals', 'notes', 'photos', 'journal', 'meta', 'events'].map(getAll));
   const photosOut = [];
   for (const p of photos) {
     photosOut.push({ ...p, blob: undefined, thumb: undefined,
@@ -36,8 +36,8 @@ export async function createBackupFile() {
   }
   const data = {
     format: FORMAT, version: 2, created: new Date().toISOString(),
-    counts: { animals: animals.length, notes: notes.length, photos: photos.length },
-    animals, notes, photos: photosOut, journal,
+    counts: { animals: animals.length, notes: notes.length, photos: photos.length, events: events.length },
+    animals, notes, photos: photosOut, journal, events,
     meta: meta.filter(m => m.key !== 'lastBackup')
   };
   data.checksum = await sha256(JSON.stringify(data));
@@ -86,5 +86,6 @@ export async function restoreBackup(data) {
   await putMany('photos', photos);
   await putMany('journal', data.journal || []);
   await putMany('meta', data.meta || []);
+  await putMany('events', data.events || []);
   await markBackupDone();
 }
