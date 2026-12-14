@@ -4,7 +4,7 @@ import { addDays, daysBetween, todayIso, fmtDate, fmtShort } from './util.js';
 
 // Standardwerte, alle unter Mehr → Einstellungen änderbar
 export const DEFAULTS = {
-  tragezeit: 288,        // Tage Trächtigkeit
+  tragezeit: 286,        // Tage Trächtigkeit (laut RDV-Liste von Michael: Belegung bis Sollkalbedatum)
   tuTage: 35,            // Trächtigkeitsuntersuchung … Tage nach Belegung
   kalbVorwarnung: 14,    // Tage vor der erwarteten Kalbung
   brunstIntervall: 21,   // Tage, je Kuh änderbar
