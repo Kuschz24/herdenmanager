@@ -115,3 +115,48 @@ export function parseRdvCsv(text) {
   }
   return { rows };
 }
+
+// Nachtrag-Datei: einzelne Angaben je Tier, z. B. von Claude aus Antworten im Chat erstellt.
+// Erste Zeile „Herdenmanager-Nachtrag“, danach Kopfzeile Ohrmarke;Name;Art;Datum;Wert;Notiz
+// Arten: TU (Wert positiv/negativ), Belegung (Wert „geschätzt“ möglich, Notiz = Stier/Herkunft),
+// Kalbung, Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin,
+// Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel)
+export function isNachtragCsv(text) {
+  return /^\s*"?herdenmanager-nachtrag/i.test(text);
+}
+
+const NACH_ARTEN = { tu: 'tu', trachtigkeitsuntersuchung: 'tu', trächtigkeitsuntersuchung: 'tu', belegung: 'belegung', kalbung: 'kalbung',
+  brunst: 'brunst', kastration: 'kastration', schlachttermin: 'schlachttermin', schlachtung: 'schlachttermin', behandlung: 'behandlung' };
+
+export function parseNachtragCsv(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim() !== '').slice(1);
+  if (!lines.length) throw new Error('Die Nachtrag-Datei ist leer.');
+  const first = lines[0];
+  const delim = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const header = splitLine(first, delim);
+  const col = {
+    om: findCol(header, ['ohrmarke', 'lebensnummer']),
+    name: findCol(header, ['name']),
+    art: findCol(header, ['art']),
+    date: findCol(header, ['datum']),
+    wert: findCol(header, ['wert', 'ergebnis']),
+    note: findCol(header, ['notiz'])
+  };
+  if (col.om < 0 || col.art < 0) throw new Error('Nachtrag-Datei: Spalten „Ohrmarke“ und „Art“ fehlen.');
+  const rows = [];
+  const problems = [];
+  for (let i = 1; i < lines.length; i++) {
+    const f = splitLine(lines[i], delim);
+    const get = k => (col[k] >= 0 ? (f[col[k]] || '').trim() : '');
+    const om = normOm(get('om'));
+    const artRaw = get('art');
+    const art = NACH_ARTEN[artRaw.toLowerCase().replace(/[^a-zäöüß]/g, '')];
+    const date = parseDate(get('date'));
+    if (!/^[A-Z]{2}\d{6,}$/.test(om)) { problems.push(`Zeile ${i + 2}: Ohrmarke „${get('om')}“ nicht erkannt`); continue; }
+    if (!art) { problems.push(`Zeile ${i + 2}: Art „${artRaw}“ unbekannt`); continue; }
+    const wert = get('wert');
+    if (!date && !(art === 'kastration' && /entf/i.test(wert))) { problems.push(`Zeile ${i + 2}: Datum fehlt oder ist ungültig`); continue; }
+    rows.push({ line: i + 2, om, name: get('name'), art, date, wert, note: get('note') });
+  }
+  return { rows, problems };
+}

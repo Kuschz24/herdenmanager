@@ -102,11 +102,13 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   // Belegungsversuche je Trächtigkeit: Belegungen zwischen zwei Kalbungen (abgeschlossene Zyklen)
   const versuche = [];
   for (let i = 1; i < calvings.length; i++) {
-    const n = evs.filter(e => e.type === 'belegung' && e.date > calvings[i - 1] && e.date <= calvings[i]).length;
+    const n = evs.filter(e => e.type === 'belegung' && !e.geschaetzt && e.date > calvings[i - 1] && e.date <= calvings[i]).length;
     if (n) versuche.push(n);
   }
   // laufender Zyklus zählt mit, sobald die Trächtigkeit per TU bestätigt ist
-  if (status === 'traechtig' && belegungen.length) versuche.push(belegungen.length);
+  // geschätzte Belegungen (z. B. Natursprung im Herkunftsbetrieb) zählen nicht als Versuch
+  const belEcht = belegungen.filter(e => !e.geschaetzt).length;
+  if (status === 'traechtig' && belEcht) versuche.push(belEcht);
   const fruchtbBeh = evs.filter(e => e.type === 'behandlung' && e.art === 'Fruchtbarkeitsbehandlung');
 
   return {

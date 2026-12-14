@@ -210,3 +210,6 @@ h3.sec { margin: 16px 4px 6px; }
 .btn-small { min-height: 36px; padding: 4px 12px; font-size: 14px; }
 .b-trocken { background: #efe6c9; color: #6b5512; }
 .trocken-text { color: #6b5512; }
+.nochange { border: 2px solid #2e7d32; background: #e8f5e9; }
+.nochange b { font-size: 1.1rem; color: #2e7d32; }
+.nochange p { margin: .3rem 0 0; }
