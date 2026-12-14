@@ -467,27 +467,17 @@ function animalFormHtml(a, isNew) {
   const cows = cowsActive().filter(c => c.id !== a.id);
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
   const locked = !isNew && isLocked(a);
-  const ro = (label, value) => `<div class="ro"><span>${label}</span><b>${value || '–'}</b></div>`;
-  const fixed = locked ? `<div class="ro-box">
-      ${ro('Ohrmarke', esc(a.om))}
-      ${ro('Rolle', esc(ROLLEN[a.role] || a.role))}
-      ${a.role === 'kuh' ? '' : ro('Geschlecht', esc(sexText(a.sex)))}
-      ${ro('Geburtsdatum', fmtDate(a.birth))}
-      ${ro('Rasse', esc(a.breed))}
-      ${ro('Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? 'zugekauft' : '')}
-      ${a.origin === 'zukauf' ? ro('Zugangsdatum', fmtDate(a.zugang)) : ''}
-      <p class="muted small">🔒 Diese Daten stammen aus der AMA und sind fest hinterlegt. Ein Fehler wird beim nächsten AMA-Abgleich korrigiert.</p>
-    </div>` : `
-      <label>Ohrmarke *<input name="om" required value="${esc(a.om)}" placeholder="AT123456789" autocapitalize="characters"></label>
-      <label>Rolle<select name="role">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, a.role)).join('')}</select></label>
-      <label id="sex-field">Geschlecht<select name="sex">${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
-      <label>Geburtsdatum<input type="date" name="birth" value="${esc(a.birth)}"></label>
-      <label>Rasse<input name="breed" value="${esc(a.breed)}" placeholder="z. B. FL oder WB x PI"></label>
-      <label>Herkunft<select name="origin">${opt('', '–', a.origin)}${opt('nachzucht', 'am Betrieb geboren', a.origin)}${opt('zukauf', 'zugekauft', a.origin)}</select></label>
-      <label>Zugangsdatum (bei Zukauf)<input type="date" name="zugang" value="${esc(a.zugang)}"></label>
-      ${isNew ? '' : '<p class="muted small">Von Hand angelegt: änderbar, bis das Tier beim AMA-Abgleich gefunden wird. Danach sind diese Daten fest.</p>'}`;
-  const vater = a.vaterAma ? ro('Vater', esc(a.vater))
-    : `<label>Vater<input name="vater" value="${esc(a.vater)}" placeholder="optional, z. B. Stier aus der Besamung"></label>`;
+  // Feste Werte erscheinen als ausgegraute Eingabefelder (nicht änderbar)
+  const dis = locked ? 'disabled' : '';
+  const fixed = `
+      <label>Ohrmarke *<input name="om" required ${dis} value="${esc(a.om)}" placeholder="AT123456789" autocapitalize="characters"></label>
+      <label>Rolle<select name="role" ${dis}>${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, a.role)).join('')}</select></label>
+      <label id="sex-field">Geschlecht<select name="sex" ${dis}>${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
+      <label>Geburtsdatum<input type="date" name="birth" ${dis} value="${esc(a.birth)}"></label>
+      <label>Rasse<input name="breed" ${dis} value="${esc(a.breed)}" placeholder="z. B. FL oder WB x PI"></label>
+      <label>Herkunft<select name="origin" ${dis}>${opt('', '–', a.origin)}${opt('nachzucht', 'am Betrieb geboren', a.origin)}${opt('zukauf', 'zugekauft', a.origin)}</select></label>
+      ${locked && a.origin !== 'zukauf' ? '' : `<label>Zugangsdatum (bei Zukauf)<input type="date" name="zugang" ${dis} value="${esc(a.zugang)}"></label>`}`;
+  const vater = `<label>Vater<input name="vater" ${a.vaterAma ? 'disabled' : ''} value="${esc(a.vater)}" placeholder="optional, z. B. Stier aus der Besamung"></label>`;
   return `<h2>${isNew ? 'Neues Tier' : 'Stammdaten'}</h2>
     <form id="af" class="form">
       <label>Name<input name="name" value="${esc(a.name)}"></label>

@@ -123,6 +123,7 @@ a { color: var(--green); }
   font: inherit; color: var(--text); min-height: 46px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; width: 100%;
 }
 .form textarea { min-height: 90px; resize: vertical; }
+.form input:disabled, .form select:disabled { background: #e9e6dc; color: #6b6b63; border-color: #e0dccf; opacity: 1; -webkit-text-fill-color: #6b6b63; }
 
 .steps { padding-left: 22px; }
 .steps li { margin-bottom: 6px; }
