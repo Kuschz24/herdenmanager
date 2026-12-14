@@ -1,11 +1,11 @@
 // Herdenmanager – Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
 import * as db from './db.js';
-import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, animalLabel, sexText, parseDate } from './util.js';
+import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate } from './util.js';
 import { decodeBytes, parseAmaCsv } from './csv.js';
 import { buildTierlistePdf } from './pdf.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.1.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -16,7 +16,8 @@ const ROLLEN = { kuh: 'Kuh', kalb: 'Kalb', sonstige: 'Sonstiges Tier' };
 
 let animals = [];
 let byId = {};
-let listFilter = { text: '', role: 'alle' };
+let listFilter = { text: '', role: 'alle', order: 'alt' };
+let archFilter = { text: '', von: '', bis: '', kuh: '', order: 'neu' };
 let importState = null;
 
 // ---------- Daten ----------
@@ -29,7 +30,7 @@ const active = () => animals.filter(a => a.status !== 'archiv');
 const cowsActive = () => sortAnimals(active().filter(a => a.role === 'kuh'));
 
 function sortAnimals(list) {
-  return list.slice().sort((a, b) => (a.name || a.om).localeCompare(b.name || b.om, 'de'));
+  return list.slice().sort((a, b) => (a.name || shortOm(a.om)).localeCompare(b.name || b.om, 'de'));
 }
 
 function calvesOf(cow, includeArchive = false) {
@@ -96,9 +97,16 @@ function confirmDlg(text, okLabel = 'Ja', danger = false) {
     .then(v => v === 'ok');
 }
 
+// In Listen und Überschriften nur die Kurznummer, die volle Ohrmarke steht bei „Ohrmarke“
 function omHtml(om) {
-  const { head, tail } = omParts(om);
-  return `<span class="om">${esc(head)}<b>${esc(tail)}</b></span>`;
+  return `<span class="om"><b>${esc(shortOm(om))}</b></span>`;
+}
+
+// Geschlecht als deutliches Symbol (bei Kühen nicht nötig, die sind immer weiblich)
+function sexIcon(a) {
+  if (a.sex === 'M') return '<span class="sex sex-m" title="männlich">♂</span>';
+  if (a.sex === 'W') return '<span class="sex sex-w" title="weiblich">♀</span>';
+  return '<span class="row-icon">🐮</span>';
 }
 
 function badge(text, cls = '') {
@@ -187,8 +195,8 @@ async function viewStart() {
   main().innerHTML = `
     ${remind}
     <div class="stats">
-      <a class="stat" href="#/tiere"><b>${nCows}</b><span>Kühe</span></a>
-      <a class="stat" href="#/tiere"><b>${nCalves}</b><span>Kälber</span></a>
+      <a class="stat" href="#/tiere/kuh"><b>${nCows}</b><span>Kühe</span></a>
+      <a class="stat" href="#/tiere/kalb"><b>${nCalves}</b><span>Kälber</span></a>
       <a class="stat" href="#/archiv"><b>${animals.length - act.length}</b><span>im Archiv</span></a>
     </div>
     ${animals.length === 0 ? `<div class="card empty">
@@ -247,7 +255,7 @@ function recentHtml(j) {
   if (j.kind === 'notiz' && j.ref) text = `Notiz: ${j.ref.text.slice(0, 60)}${j.ref.text.length > 60 ? '…' : ''}`;
   return `<button class="row" data-j="${esc(j.id)}">
     <span class="row-icon">${KIND_ICON[j.kind] || '•'}</span>
-    <span class="row-main"><b>${esc(a ? (a.name || a.om) : text)}</b>
+    <span class="row-main"><b>${esc(a ? (a.name || shortOm(a.om)) : text)}</b>
       <small>${a ? esc(text) + ' · ' : ''}${fmtDateTime(j.ts)}</small></span>
     <span class="row-go">›</span></button>`;
 }
@@ -263,21 +271,25 @@ async function openRecent(j) {
 // ---------- Tierliste ----------
 function animalRow(a) {
   let sub = [];
+  // Im Archiv: Alter beim Abgang
+  const ageAt = a.status === 'archiv' && a.abgang && a.abgang.datum ? a.abgang.datum : undefined;
   if (a.role === 'kuh') {
     const k = currentCalf(a);
-    sub.push(k ? `Kalb: ${esc(k.name || k.om)}${k.damType === 'amme' ? ' ' + badge('Amme', 'b-amme') : ''}` : 'kein Kalb');
+    sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}` : 'kein Kalb');
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
-    sub.push(`${sexText(a.sex)}, ${ageText(a.birth)}`);
-    sub.push(m ? `Mutter: ${esc(m.name || m.om)} ${a.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}` : 'Mutter offen');
+    sub.push(ageText(a.birth, ageAt));
+    // leiblich ist der Normalfall und wird nicht angezeigt, nur Ammenkälber werden markiert
+    if (a.damType === 'amme') sub.push(m ? `Amme: ${esc(m.name || shortOm(m.om))}` : 'Amme offen');
+    else sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))}` : 'Mutter offen');
   } else {
-    sub.push(`${sexText(a.sex)}, ${ageText(a.birth)}`);
+    sub.push(ageText(a.birth, ageAt));
   }
   if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
-    <span class="row-icon">${a.role === 'kalb' ? '🐮' : '🐄'}</span>
-    <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}
+    ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
+    <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}${a.role === 'kalb' && a.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}
       <small>${sub.join(' · ')}</small></span>
     <span class="row-go">›</span></a>`;
 }
@@ -288,15 +300,32 @@ function matches(a, text) {
   return (a.om || '').toLowerCase().includes(t) || (a.name || '').toLowerCase().replace(/\s+/g, '').includes(t);
 }
 
-function viewTiere() {
+// Nach Alter sortieren: 'alt' = älteste zuerst, 'jung' = jüngste zuerst. Ohne Geburtsdatum ans Ende.
+function sortByAge(list, order) {
+  return list.slice().sort((a, b) => {
+    if (!a.birth || !b.birth) return (a.birth ? -1 : 0) + (b.birth ? 1 : 0);
+    return order === 'jung' ? b.birth.localeCompare(a.birth) : a.birth.localeCompare(b.birth);
+  });
+}
+
+function orderButton(cur, labels) {
+  return `<button class="btn btn-sort" id="order">⇅ ${cur === labels[0][0] ? labels[0][1] : labels[1][1]}</button>`;
+}
+
+function viewTiere(roleArg) {
+  if (roleArg === 'kuh' || roleArg === 'kalb' || roleArg === 'alle') {
+    listFilter.role = roleArg;
+    history.replaceState(null, '', '#/tiere');
+  }
   setTitle('Tiere');
   main().innerHTML = `
     <div class="toolbar">
-      <input type="search" id="q" placeholder="Suchen: Name oder Ohrmarke" value="${esc(listFilter.text)}">
+      <input type="search" id="q" placeholder="Suchen: Name oder Nummer" value="${esc(listFilter.text)}">
     </div>
     <div class="chips">
       ${['alle', 'kuh', 'kalb'].map(r => `<button class="chip ${listFilter.role === r ? 'on' : ''}" data-role="${r}">${r === 'alle' ? 'Alle' : r === 'kuh' ? 'Kühe' : 'Kälber'}</button>`).join('')}
     </div>
+    <div class="sortbar">${orderButton(listFilter.order, [['alt', 'Älteste zuerst'], ['jung', 'Jüngste zuerst']])}</div>
     <div class="list" id="tlist"></div>
     <button class="fab" id="add" aria-label="Tier hinzufügen">＋</button>`;
   const draw = () => {
@@ -306,46 +335,81 @@ function viewTiere() {
       ? [['Kühe', list.filter(a => a.role === 'kuh')], ['Kälber', list.filter(a => a.role === 'kalb')], ['Weitere', list.filter(a => a.role !== 'kuh' && a.role !== 'kalb')]]
       : [['', list]];
     $('#tlist').innerHTML = list.length ? groups.filter(g => g[1].length).map(([t, l]) =>
-      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortAnimals(l).map(animalRow).join('')).join('')
+      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortByAge(l, listFilter.order).map(animalRow).join('')).join('')
       : `<p class="muted">${animals.length ? 'Kein Tier gefunden.' : 'Noch keine Tiere. Unter Mehr → AMA-Import einlesen.'}</p>`;
   };
   draw();
   $('#q').addEventListener('input', e => { listFilter.text = e.target.value; draw(); });
   $$('.chip').forEach(c => c.addEventListener('click', () => { listFilter.role = c.dataset.role; viewTiere(); }));
+  $('#order').addEventListener('click', () => { listFilter.order = listFilter.order === 'alt' ? 'jung' : 'alt'; viewTiere(); });
   $('#add').addEventListener('click', () => editAnimal(null));
 }
 
 function viewArchiv() {
   setTitle('Archiv');
+  const f = archFilter;
+  const arch = animals.filter(a => a.status === 'archiv');
+  // Kühe, die im Archiv Kälber haben (aktive und abgegangene Kühe)
+  const cowIds = new Set();
+  arch.filter(a => a.role === 'kalb').forEach(k => {
+    if (k.damId && byId[k.damId]) cowIds.add(k.damId);
+    else { const m = animals.find(x => x.om === k.motherOm); if (m) cowIds.add(m.id); }
+  });
+  const cows = sortAnimals([...cowIds].map(id => byId[id]));
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+  const filterOn = f.von || f.bis || f.kuh;
   main().innerHTML = `
-    <div class="toolbar"><input type="search" id="q" placeholder="Im Archiv suchen"></div>
+    <div class="toolbar"><input type="search" id="q" placeholder="Im Archiv suchen: Name oder Nummer" value="${esc(f.text)}"></div>
+    <details class="card filter" ${filterOn ? 'open' : ''}><summary>Filter${filterOn ? ' (aktiv)' : ''}</summary>
+      <div class="form">
+        <div class="two">
+          <label>Abgang von<input type="date" id="von" value="${esc(f.von)}"></label>
+          <label>bis<input type="date" id="bis" value="${esc(f.bis)}"></label>
+        </div>
+        <label>Nur Kälber dieser Kuh<select id="kuh">${opt('', '– alle Tiere –', f.kuh)}${cows.map(c => opt(c.id, animalLabel(c), f.kuh)).join('')}</select></label>
+        ${filterOn ? '<button class="btn" id="reset">Filter zurücksetzen</button>' : ''}
+      </div>
+    </details>
+    <div class="sortbar">${orderButton(f.order, [['neu', 'Neueste Abgänge zuerst'], ['alt', 'Älteste Abgänge zuerst']])}</div>
     <div class="list" id="alist"></div>
     <p class="muted small">Hier stehen geschlachtete, verkaufte und verendete Tiere mit allen Notizen und Fotos.</p>`;
-  const draw = t => {
-    const list = animals.filter(a => a.status === 'archiv' && matches(a, t))
-      .sort((a, b) => ((b.abgang && b.abgang.datum) || '').localeCompare((a.abgang && a.abgang.datum) || ''));
-    $('#alist').innerHTML = list.length ? list.map(animalRow).join('') : '<p class="muted">Das Archiv ist leer.</p>';
+  const draw = () => {
+    let list = arch.filter(a => matches(a, f.text));
+    const ad = a => (a.abgang && a.abgang.datum) || '';
+    if (f.von) list = list.filter(a => ad(a) && ad(a) >= f.von);
+    if (f.bis) list = list.filter(a => ad(a) && ad(a) <= f.bis);
+    if (f.kuh) {
+      const cow = byId[f.kuh];
+      list = list.filter(a => a.role === 'kalb' && (a.damId === f.kuh || (cow && a.motherOm === cow.om)));
+    }
+    list.sort((a, b) => f.order === 'alt' ? ad(a).localeCompare(ad(b)) : ad(b).localeCompare(ad(a)));
+    $('#alist').innerHTML = list.length ? `<p class="muted small">${list.length} ${list.length === 1 ? 'Tier' : 'Tiere'}</p>` + list.map(animalRow).join('')
+      : `<p class="muted">${arch.length ? 'Kein Tier passt zu Suche oder Filter.' : 'Das Archiv ist leer.'}</p>`;
   };
-  draw('');
-  $('#q').addEventListener('input', e => draw(e.target.value));
+  draw();
+  $('#q').addEventListener('input', e => { f.text = e.target.value; draw(); });
+  ['von', 'bis', 'kuh'].forEach(id => $('#' + id).addEventListener('change', e => { f[id] = e.target.value; viewArchiv(); }));
+  if ($('#reset')) $('#reset').addEventListener('click', () => { f.von = ''; f.bis = ''; f.kuh = ''; viewArchiv(); });
+  $('#order').addEventListener('click', () => { f.order = f.order === 'alt' ? 'neu' : 'alt'; viewArchiv(); });
 }
 
 // ---------- Karteikarte ----------
 async function viewTier(id) {
   const a = byId[id];
   if (!a) { main().innerHTML = '<p class="muted">Tier nicht gefunden.</p>'; return; }
-  setTitle(a.name || a.om);
+  setTitle(a.name || shortOm(a.om));
   const notes = (await db.byIndex('notes', 'animalId', id)).sort((x, y) => ((y.date || '') + (y.created || '')).localeCompare((x.date || '') + (x.created || '')));
   const photos = (await db.byIndex('photos', 'animalId', id)).sort((x, y) => (y.date || '').localeCompare(x.date || ''));
   const facts = [
-    ['Ohrmarke', omHtml(a.om)],
+    ['Ohrmarke', `<span class="om-full">${esc(a.om)}</span>`],
     ['Rolle', esc(ROLLEN[a.role] || a.role)],
-    ['Geschlecht', esc(sexText(a.sex))],
+    ['Geschlecht', a.role === 'kuh' ? '' : `${a.sex ? sexIcon(a) : ''} ${esc(sexText(a.sex))}`],
     ['Geburt', a.birth ? `${fmtDate(a.birth)} <span class="muted">(${ageText(a.birth)})</span>` : ''],
     ['Rasse', esc(a.breed)],
     ['Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? `zugekauft${a.zugang ? ' am ' + fmtDate(a.zugang) : ''}` : ''],
     ['Vater', esc(a.vater)],
-    ['OM Mutter (AMA)', esc(a.motherOm)],
+    ...(a.role === 'kalb' ? damFact(a) : [['Mutter laut AMA', esc(shortOm(a.motherOm))]]),
+    ...(a.role === 'kuh' ? calvingFacts(a) : []),
     ['Info (AMA)', esc(a.info)]
   ].filter(f => f[1]);
 
@@ -353,15 +417,15 @@ async function viewTier(id) {
   if (a.role === 'kuh') {
     const kids = calvesOf(a, true);
     family = `<div class="card"><h3>Kälber</h3>${kids.length ? kids.map(k =>
-      `<a class="row" href="#/tier/${encodeURIComponent(k.id)}"><span class="row-icon">🐮</span>
-        <span class="row-main"><b>${esc(k.name || k.om)}</b> ${k.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}
-        ${k.status === 'archiv' ? badge('Archiv', 'b-arch') : ''}<small>geb. ${fmtDate(k.birth)} · ${sexText(k.sex)}</small></span><span class="row-go">›</span></a>`).join('')
+      `<a class="row" href="#/tier/${encodeURIComponent(k.id)}">${sexIcon(k)}
+        <span class="row-main"><b>${esc(k.name || shortOm(k.om))}</b> ${k.damType === 'amme' ? badge('Ammenkalb', 'b-amme') : ''}
+        ${k.status === 'archiv' ? badge('Archiv', 'b-arch') : ''}<small>geb. ${fmtDate(k.birth)}</small></span><span class="row-go">›</span></a>`).join('')
       : '<p class="muted">Kein Kalb zugeordnet.</p>'}</div>`;
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
     family = `<div class="card"><h3>Mutter</h3>
       ${m ? `<a class="row" href="#/tier/${encodeURIComponent(m.id)}"><span class="row-icon">🐄</span>
-        <span class="row-main"><b>${esc(m.name || m.om)}</b> ${omHtml(m.om)}</span><span class="row-go">›</span></a>` : '<p class="muted">Noch keine Mutter zugeordnet.</p>'}
+        <span class="row-main"><b>${esc(m.name || shortOm(m.om))}</b> ${omHtml(m.om)}</span><span class="row-go">›</span></a>` : '<p class="muted">Noch keine Mutter zugeordnet.</p>'}
       <p>${a.damType === 'amme' ? badge('Ammenkalb', 'b-amme') : m ? badge('leiblich', 'b-ok') : ''}</p>
       ${a.damType === 'amme' ? `<dl class="facts">
         <dt>Herkunft</dt><dd>${esc(a.ammeHerkunft) || '<span class="muted">–</span>'}</dd>
@@ -378,12 +442,12 @@ async function viewTier(id) {
   main().innerHTML = `
     <a class="back" href="#/${a.status === 'archiv' ? 'archiv' : 'tiere'}">‹ ${a.status === 'archiv' ? 'Archiv' : 'Tiere'}</a>
     <div class="card head">
-      <div class="head-title"><span class="big">${esc(a.name || '(ohne Name)')}</span> ${omHtml(a.om)}</div>
+      <div class="head-title">${a.role === 'kuh' ? '' : (a.sex ? sexIcon(a) : '')}<span class="big">${esc(a.name || '(ohne Name)')}</span> ${omHtml(a.om)}</div>
       ${a.status === 'archiv' ? `<p>${badge('Archiv', 'b-arch')} ${a.abgang ? esc(a.abgang.art) + ' am ' + fmtDate(a.abgang.datum) : ''}</p>
         ${a.abgang && a.abgang.notiz ? `<p class="pre">${esc(a.abgang.notiz)}</p>` : ''}` : ''}
       <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
       ${a.notiz ? `<p class="pre note-box">${esc(a.notiz)}</p>` : ''}
-      <button class="btn btn-block" id="edit">Stammdaten ändern</button>
+      <button class="btn btn-block" id="edit">${isLocked(a) ? 'Name, Vater, Notiz ändern' : 'Stammdaten ändern'}</button>
     </div>
     ${zitzen}
     ${family}
@@ -400,7 +464,9 @@ async function viewTier(id) {
     <div class="card">
       ${a.status === 'archiv' ? '<button class="btn btn-block" id="unarchive">Zurück in den Bestand</button>'
         : '<button class="btn btn-block" id="abgang">Abgang eintragen (ins Archiv)</button>'}
-      <button class="btn btn-block btn-danger-outline" id="delete">Tier ganz löschen</button>
+      <details class="more"><summary>… Weitere Aktionen</summary>
+        <button class="btn btn-block btn-danger-outline" id="delete">Tier ganz löschen (nur bei Fehleingabe)</button>
+      </details>
       <p class="muted small">Erfasst am ${fmtDateTime(a.created || Date.now())}, zuletzt geändert am ${fmtDateTime(a.updated || Date.now())}.</p>
     </div>`;
 
@@ -439,22 +505,69 @@ async function viewTier(id) {
   $('#delete').addEventListener('click', () => deleteAnimal(a));
 }
 
+// Kuh: geborene Kälber gesamt (vor dem Zugang + bei mir), Zwillingsgeburten
+function calvingStats(cow) {
+  const own = animals.filter(k => k.role === 'kalb' && k.damType !== 'amme' &&
+    (k.damId === cow.id || (k.motherOm && k.motherOm === cow.om)));
+  const byDate = {};
+  own.forEach(k => { if (k.birth) byDate[k.birth] = (byDate[k.birth] || 0) + 1; });
+  const twinsHere = Object.values(byDate).filter(n => n >= 2).length;
+  const before = Number(cow.kaelberVorZugang) || 0;      // auf einem anderen Betrieb geboren
+  const earlier = Number(cow.kaelberStallFrueher) || 0;  // in meinem Stall, aber vor Beginn der App
+  const here = own.length + earlier;
+  return { here, before, total: here + before, twins: twinsHere > 0 || !!cow.zwillingVorZugang };
+}
+
+function calvingFacts(cow) {
+  const st = calvingStats(cow);
+  const out = [['Kälber geboren', `<b>${st.total}</b>${st.before ? ` <span class="muted">(davon ${st.here} in meinem Stall)</span>` : ' <span class="muted">(alle in meinem Stall)</span>'}`]];
+  if (st.twins) out.push(['Zwillinge', badge('Zwillingsgeburt', 'b-twin')]);
+  return out;
+}
+
+// Kälber: Name und Kurznummer der leiblichen Mutter bzw. der Amme
+function damFact(a) {
+  const m = a.damId ? byId[a.damId] : null;
+  const label = a.damType === 'amme' ? 'Amme' : 'Mutter';
+  if (m) return [[label, `${esc(m.name || '')} <span class="om"><b>${esc(shortOm(m.om))}</b></span>`]];
+  if (a.motherOm) return [['Mutter', `<span class="om"><b>${esc(shortOm(a.motherOm))}</b></span> <span class="muted">(nicht im Bestand)</span>`]];
+  return [];
+}
+
+// Stammdaten aus der AMA (Ohrmarke, Rolle, Geschlecht, Geburt, Rasse, Herkunft, Zugang) sind fest.
+// Von Hand angelegte Tiere bleiben änderbar, bis sie beim AMA-Abgleich gefunden werden.
+function isLocked(a) {
+  return !!a && a.source === 'ama';
+}
+
 function animalFormHtml(a, isNew) {
   const cows = cowsActive().filter(c => c.id !== a.id);
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
-  return `<h2>${isNew ? 'Neues Tier' : 'Stammdaten ändern'}</h2>
+  const locked = !isNew && isLocked(a);
+  // Feste Werte erscheinen als ausgegraute Eingabefelder (nicht änderbar)
+  const dis = locked ? 'disabled' : '';
+  const fixed = `
+      <label>Ohrmarke *<input name="om" required ${dis} value="${esc(a.om)}" placeholder="AT123456789" autocapitalize="characters"></label>
+      <label>Rolle<select name="role" ${dis}>${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, a.role)).join('')}</select></label>
+      <label id="sex-field">Geschlecht<select name="sex" ${dis}>${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
+      <label>Geburtsdatum<input type="date" name="birth" ${dis} value="${esc(a.birth)}"></label>
+      <label>Rasse<input name="breed" ${dis} value="${esc(a.breed)}" placeholder="z. B. FL oder WB x PI"></label>
+      <label>Herkunft<select name="origin" ${dis}>${opt('', '–', a.origin)}${opt('nachzucht', 'am Betrieb geboren', a.origin)}${opt('zukauf', 'zugekauft', a.origin)}</select></label>
+      ${locked && a.origin !== 'zukauf' ? '' : `<label>Zugangsdatum (bei Zukauf)<input type="date" name="zugang" ${dis} value="${esc(a.zugang)}"></label>`}`;
+  const vater = `<label>Vater<input name="vater" ${a.vaterAma ? 'disabled' : ''} value="${esc(a.vater)}" placeholder="optional, z. B. Stier aus der Besamung"></label>`;
+  return `<h2>${isNew ? 'Neues Tier' : 'Stammdaten'}</h2>
     <form id="af" class="form">
-      <label>Ohrmarke *<input name="om" required value="${esc(a.om)}" placeholder="AT123456789" autocapitalize="characters"></label>
       <label>Name<input name="name" value="${esc(a.name)}"></label>
-      <label>Rolle<select name="role">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, a.role)).join('')}</select></label>
-      <label>Geschlecht<select name="sex">${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
-      <label>Geburtsdatum<input type="date" name="birth" value="${esc(a.birth)}"></label>
-      <label>Rasse<input name="breed" value="${esc(a.breed)}" placeholder="z. B. FL oder WB x PI"></label>
-      <label>Herkunft<select name="origin">${opt('', '–', a.origin)}${opt('nachzucht', 'am Betrieb geboren', a.origin)}${opt('zukauf', 'zugekauft', a.origin)}</select></label>
-      <label>Zugangsdatum (bei Zukauf)<input type="date" name="zugang" value="${esc(a.zugang)}"></label>
-      <label>Vater<input name="vater" value="${esc(a.vater)}" placeholder="kommt später aus der Besamung"></label>
+      ${fixed}
+      ${vater}
       ${isNew ? `<label>Mutter (nur bei Kälbern)<select name="damId">${opt('', '– keine –', '')}${cows.map(c => opt(c.id, animalLabel(c), '')).join('')}</select></label>
       <label>Kennzeichen<select name="damType">${opt('leiblich', 'leiblich', 'leiblich')}${opt('amme', 'Ammenkalb', '')}</select></label>` : ''}
+      ${a.role === 'kuh' || isNew ? `<div id="cow-fields">
+        <p class="muted small">Frühere Kalbungen, die nicht als Kalb in der App stehen:</p>
+        <label>Kälber auf dem früheren Betrieb (vor dem Zugang)<input type="number" name="kaelberVorZugang" min="0" max="30" inputmode="numeric" value="${esc(a.kaelberVorZugang || '')}" placeholder="0"></label>
+        <label>Kälber in meinem Stall, aber nicht in der App<input type="number" name="kaelberStallFrueher" min="0" max="30" inputmode="numeric" value="${esc(a.kaelberStallFrueher || '')}" placeholder="0"></label>
+        <label class="check-line"><input type="checkbox" name="zwillingVorZugang" ${a.zwillingVorZugang ? 'checked' : ''}> Hatte schon eine Zwillingsgeburt (nicht in der App)</label>
+      </div>` : ''}
       <label>Notiz zum Tier<textarea name="notiz" rows="3">${esc(a.notiz)}</textarea></label>
       <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
     </form>`;
@@ -463,16 +576,37 @@ function animalFormHtml(a, isNew) {
 function editAnimal(a) {
   const isNew = !a;
   const draft = a ? { ...a } : { role: 'kuh', sex: 'W', status: 'aktiv' };
+  const locked = !isNew && isLocked(draft);
   modal(animalFormHtml(draft, isNew), (wrap, close) => {
+    const roleSel = $('select[name="role"]', wrap);
+    if (roleSel) {
+      const syncSex = () => {
+        const isCow = roleSel.value === 'kuh';
+        $('#sex-field', wrap).style.display = isCow ? 'none' : '';
+        if ($('#cow-fields', wrap)) $('#cow-fields', wrap).style.display = isCow ? '' : 'none';
+        if (isCow) $('select[name="sex"]', wrap).value = 'W';
+      };
+      roleSel.addEventListener('change', syncSex);
+      syncSex();
+    }
     $('#af', wrap).addEventListener('submit', async e => {
       e.preventDefault();
       const f = new FormData(e.target);
-      const om = normOm(f.get('om'));
-      if (!om) return;
-      const dup = animals.find(x => x.om === om && x.id !== draft.id);
-      if (dup) { toast(`Ohrmarke ${om} gibt es schon (${dup.name || dup.om}).`); return; }
-      const obj = { ...draft, om, name: f.get('name').trim(), role: f.get('role'), sex: f.get('sex'), birth: f.get('birth'),
-        breed: f.get('breed').trim(), origin: f.get('origin'), zugang: f.get('zugang'), vater: f.get('vater').trim(), notiz: f.get('notiz').trim() };
+      const obj = { ...draft, name: f.get('name').trim(), notiz: f.get('notiz').trim() };
+      if (f.has('vater')) obj.vater = f.get('vater').trim();
+      if (f.has('kaelberVorZugang')) {
+        obj.kaelberVorZugang = Math.max(0, Number(f.get('kaelberVorZugang')) || 0);
+        obj.kaelberStallFrueher = Math.max(0, Number(f.get('kaelberStallFrueher')) || 0);
+        obj.zwillingVorZugang = f.get('zwillingVorZugang') === 'on';
+      }
+      if (!locked) {
+        const om = normOm(f.get('om'));
+        if (!om) return;
+        const dup = animals.find(x => x.om === om && x.id !== draft.id);
+        if (dup) { toast(`Ohrmarke ${om} gibt es schon (${dup.name || shortOm(dup.om)}).`); return; }
+        Object.assign(obj, { om, role: f.get('role'), sex: f.get('sex'), birth: f.get('birth'),
+          breed: f.get('breed').trim(), origin: f.get('origin'), zugang: f.get('zugang') });
+      }
       if (isNew) {
         obj.id = db.newId();
         obj.source = 'hand';
@@ -520,7 +654,7 @@ function editDam(a) {
 }
 
 function editAbgang(a) {
-  modal(`<h2>Abgang: ${esc(a.name || a.om)}</h2><form id="gf" class="form">
+  modal(`<h2>Abgang: ${esc(a.name || shortOm(a.om))}</h2><form id="gf" class="form">
     <label>Datum<input type="date" name="datum" value="${todayIso()}" required></label>
     <label>Art<select name="art">${ABGANG_ARTEN.map(x => `<option>${x}</option>`).join('')}</select></label>
     <label>Notiz<textarea name="notiz" rows="3"></textarea></label>
@@ -558,7 +692,7 @@ async function deleteAnimal(a) {
 function editNote(n, after) {
   const isNew = !n.id;
   const a = byId[n.animalId];
-  modal(`<h2>${isNew ? 'Neue Notiz' : 'Notiz'}${a ? ': ' + esc(a.name || a.om) : ''}</h2><form id="nf" class="form">
+  modal(`<h2>${isNew ? 'Neue Notiz' : 'Notiz'}${a ? ': ' + esc(a.name || shortOm(a.om)) : ''}</h2><form id="nf" class="form">
     <label>Datum<input type="date" name="date" value="${esc(n.date || todayIso())}" required></label>
     <label>Notiz<textarea name="text" rows="5" required>${esc(n.text)}</textarea></label>
     <div class="btn-row">${isNew ? '' : '<button type="button" class="btn btn-danger-outline" id="ndel">Löschen</button>'}
@@ -629,7 +763,7 @@ function showPhoto(p, after) {
       after && after();
     });
     $('#pshare', wrap).addEventListener('click', () => {
-      const file = new File([p.blob], `${(a && (a.name || a.om)) || 'foto'}-${p.date}.jpg`, { type: 'image/jpeg' });
+      const file = new File([p.blob], `${(a && (a.name || shortOm(a.om))) || 'foto'}-${p.date}.jpg`, { type: 'image/jpeg' });
       shareOrDownload(file, 'Foto');
     });
     $('#pdel', wrap).addEventListener('click', async () => {
@@ -764,6 +898,8 @@ async function viewEinstellungen() {
 // ---------- AMA-Import ----------
 const IMPORT_FIELDS = [['name', 'Name'], ['birth', 'Geburt'], ['sex', 'Geschlecht'], ['breed', 'Rasse'], ['motherOm', 'OM Mutter'], ['origin', 'Herkunft'], ['zugang', 'Zugang'], ['info', 'Info']];
 
+const FIXED_FIELDS = ['birth', 'sex', 'breed', 'origin', 'zugang', 'motherOm'];
+
 function suggestRole(r) {
   if (r.birth && daysBetween(r.birth, todayIso()) < 365) return 'kalb';
   return r.sex === 'W' ? 'kuh' : 'sonstige';
@@ -786,15 +922,18 @@ function buildImportState(parsed) {
     if (!ex) { neu.push({ ...r, id: db.newId(), role: suggestRole(r), ammeId: '' }); continue; }
     const fill = [];
     const diff = [];
+    const fix = [];
     for (const [k] of IMPORT_FIELDS) {
       const nv = r[k] || '';
       const ov = ex[k] || '';
       if (!nv || nv === ov) continue;
-      if (!ov) fill.push(k); else diff.push({ k, take: false });
+      if (!ov) fill.push(k);
+      else if (FIXED_FIELDS.includes(k)) fix.push(k); // amtliche Stammdaten: AMA gilt
+      else diff.push({ k, take: false });
     }
-    known.push({ row: r, ex, fill, diff, reactivate: false });
+    known.push({ row: r, ex, fill, diff, fix, reactivate: false });
   }
-  const missing = active().filter(a => !csvOms.has(a.om)).map(a => ({ a, archive: false, art: 'Schlachtung', datum: todayIso() }));
+  const missing = active().filter(a => !csvOms.has(a.om)).map(a => ({ a, archive: true, art: a.role === 'kalb' ? 'Schlachtung' : '', datum: '', notiz: '' }));
   return { parsed, neu, known, missing };
 }
 
@@ -854,19 +993,20 @@ function drawImportPreview() {
     if (n.role === 'kalb') {
       const m = cowOms[n.motherOm];
       mother = m ? `<p>Mutter: <b>${esc(m.label)}</b> ${badge('leiblich', 'b-ok')}</p>`
-        : `<label class="amme">Ammenkalb – welche Amme? <span class="muted small">(leibliche Mutter ${esc(n.motherOm || 'unbekannt')} ist nicht im Bestand)</span>
+        : `<label class="amme">Ammenkalb – welche Amme? <span class="muted small">(leibliche Mutter ${esc(n.motherOm ? shortOm(n.motherOm) : 'unbekannt')} ist nicht im Bestand)</span>
             <select data-amme="${i}">${opt('', '– später zuordnen –', n.ammeId)}${cows.map(c => opt(c.id, c.label, n.ammeId)).join('')}</select></label>`;
     }
     return `<div class="imp">
-      <div><b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
-      <small>${esc(sexText(n.sex))} · geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
+      <div>${n.role === 'kuh' ? '' : sexIcon(n)}<b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
+      <small>geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
       <label class="inline">Rolle <select data-role="${i}">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, n.role)).join('')}</select></label>
       ${mother}</div>`;
   }).join('');
-  const changed = st.known.filter(k => k.fill.length || k.diff.length || k.ex.status === 'archiv');
+  const changed = st.known.filter(k => k.fill.length || k.diff.length || k.fix.length || k.ex.status === 'archiv');
   const knownHtml = changed.map((k, i) => {
     const idx = st.known.indexOf(k);
     return `<div class="imp"><div><b>${esc(k.ex.name || '(ohne Name)')}</b> ${omHtml(k.ex.om)}</div>
+      ${k.fix.length ? `<small>Wird laut AMA korrigiert: ${k.fix.map(f => `${IMPORT_FIELDS.find(x => x[0] === f)[1]} ${esc(fieldText(f, k.ex[f]))} → ${esc(fieldText(f, k.row[f]))}`).join(', ')}</small>` : ''}
       ${k.fill.length ? `<small>Wird ergänzt: ${k.fill.map(f => `${IMPORT_FIELDS.find(x => x[0] === f)[1]} = ${esc(fieldText(f, k.row[f]))}`).join(', ')}</small>` : ''}
       ${k.diff.map((d, j) => {
         const lbl = IMPORT_FIELDS.find(x => x[0] === d.k)[1];
@@ -878,32 +1018,34 @@ function drawImportPreview() {
   }).join('');
   const missHtml = st.missing.map((m, i) => `<div class="imp">
     <div><b>${esc(m.a.name || '(ohne Name)')}</b> ${omHtml(m.a.om)}</div>
-    <label class="check"><input type="checkbox" data-miss="${i}" ${m.archive ? 'checked' : ''}> Abgegangen – ins Archiv</label>
     <div class="miss-fields" ${m.archive ? '' : 'hidden'}>
-      <label class="inline">Art <select data-missart="${i}">${ABGANG_ARTEN.map(x => opt(x, x, m.art)).join('')}</select></label>
-      <label class="inline">Datum <input type="date" data-missdate="${i}" value="${esc(m.datum)}"></label></div>
+      <label class="inline">Art <select data-missart="${i}">${opt('', '– bitte wählen –', m.art)}${ABGANG_ARTEN.map(x => opt(x, x, m.art)).join('')}</select></label>
+      <label class="inline">Datum <input type="date" data-missdate="${i}" value="${esc(m.datum)}"></label>
+      <label class="inline">Notiz <input data-missnote="${i}" value="${esc(m.notiz)}" placeholder="optional"></label></div>
+    <label class="check"><input type="checkbox" data-keep="${i}" ${m.archive ? '' : 'checked'}> Nicht abgegangen, im Bestand lassen</label>
   </div>`).join('');
   const unchanged = st.known.length - changed.length;
 
   main().innerHTML = `
     <div class="card">
       <p><b>${esc(st.fileName || 'AMA-Datei')}</b>: ${st.parsed.rows.length} Tiere gelesen.</p>
-      <p>${st.neu.length} neu · ${changed.length} mit Änderungen · ${unchanged} unverändert · ${st.missing.length} nicht mehr in der AMA-Liste</p>
+      <p>${st.neu.length} neu · ${changed.length} mit Änderungen · ${unchanged} unverändert · ${st.missing.length} Abgänge</p>
       ${st.parsed.problems.length ? `<p class="warn-text">${st.parsed.problems.map(esc).join('<br>')}</p>` : ''}
     </div>
     ${st.neu.length ? `<h2>Neue Tiere (${st.neu.length})</h2><p class="muted small">Die Rolle ist nach dem Alter vorgeschlagen (unter einem Jahr = Kalb) und lässt sich ändern.</p>${newHtml}` : ''}
     ${changed.length ? `<h2>Bekannte Tiere mit Änderungen (${changed.length})</h2>${knownHtml}` : ''}
-    ${st.missing.length ? `<h2>Nicht mehr in der AMA-Liste (${st.missing.length})</h2><p class="muted small">Nur angehakte Tiere wandern ins Archiv.</p>${missHtml}` : ''}
+    ${st.missing.length ? `<h2>Abgänge laut AMA (${st.missing.length})</h2><p class="muted small">Diese Tiere fehlen in der AMA-Liste. Bitte Art und Datum des Abgangs angeben, sie wandern dann ins Archiv.</p>${missHtml}` : ''}
     <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply">Übernehmen</button></div>`;
 
   $$('[data-role]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.role].role = s.value; drawImportPreview(); }));
   $$('[data-amme]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.amme].ammeId = s.value; }));
   $$('[data-diff]').forEach(c => c.addEventListener('change', () => { const [i, j] = c.dataset.diff.split(':'); st.known[i].diff[j].take = c.checked; }));
   $$('[data-react]').forEach(c => c.addEventListener('change', () => { st.known[c.dataset.react].reactivate = c.checked; }));
-  $$('[data-miss]').forEach(c => c.addEventListener('change', () => {
-    st.missing[c.dataset.miss].archive = c.checked;
-    c.closest('.imp').querySelector('.miss-fields').hidden = !c.checked;
+  $$('[data-keep]').forEach(c => c.addEventListener('change', () => {
+    st.missing[c.dataset.keep].archive = !c.checked;
+    c.closest('.imp').querySelector('.miss-fields').hidden = c.checked;
   }));
+  $$('[data-missnote]').forEach(s => s.addEventListener('input', () => { st.missing[s.dataset.missnote].notiz = s.value; }));
   $$('[data-missart]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missart].art = s.value; }));
   $$('[data-missdate]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missdate].datum = s.value; }));
   $('#cancel').addEventListener('click', () => { importState = null; location.hash = '#/mehr'; });
@@ -912,6 +1054,11 @@ function drawImportPreview() {
 
 async function applyImport() {
   const st = importState;
+  const open = st.missing.filter(m => m.archive && (!m.art || !m.datum));
+  if (open.length) {
+    toast(`Bitte Art und Datum des Abgangs eintragen (${open.map(m => m.a.name || shortOm(m.a.om)).join(', ')})`);
+    return;
+  }
   const now = Date.now();
   const cows = cowsForImport(st);
   const cowByOm = Object.fromEntries(cows.map(c => [c.om, c]));
@@ -931,13 +1078,16 @@ async function applyImport() {
     let touched = false;
     const a = { ...k.ex };
     k.fill.forEach(f => { a[f] = k.row[f]; touched = true; });
+    k.fix.forEach(f => { a[f] = k.row[f]; touched = true; });
     k.diff.filter(d => d.take).forEach(d => { a[d.k] = k.row[d.k]; touched = true; });
     if (k.reactivate) { a.status = 'aktiv'; delete a.abgang; touched = true; }
-    if (touched) { a.updated = now; out.push(a); filled++; }
+    if (touched) filled++;
+    if (a.source !== 'ama') { a.source = 'ama'; touched = true; }
+    if (touched) { a.updated = now; out.push(a); }
   }
   let archived = 0;
   for (const m of st.missing.filter(x => x.archive)) {
-    out.push({ ...m.a, status: 'archiv', abgang: { datum: m.datum, art: m.art, notiz: 'laut AMA-Abgleich nicht mehr im Bestand' }, updated: now });
+    out.push({ ...m.a, status: 'archiv', abgang: { datum: m.datum, art: m.art, notiz: m.notiz.trim(), quelle: 'AMA-Abgleich' }, updated: now });
     archived++;
   }
   await db.putMany('animals', out);

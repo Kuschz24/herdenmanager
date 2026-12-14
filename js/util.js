@@ -65,13 +65,19 @@ export function omParts(om) {
   return { head: om.slice(0, om.length - tail.length), tail };
 }
 
+// Kurznummer: Ohrmarke ohne „AT“, die ersten 2 Ziffern und die letzten 3 Ziffern (AT289277228 -> 9277)
+export function shortOm(om) {
+  om = om || '';
+  return om.length > 8 ? om.slice(4, -3) : om;
+}
+
 export function normOm(s) {
   return String(s || '').toUpperCase().replace(/\s+/g, '');
 }
 
 export function animalLabel(a) {
   if (!a) return '';
-  return a.name ? `${a.name} (${a.om})` : a.om;
+  return a.name ? `${a.name} (${shortOm(a.om)})` : shortOm(a.om);
 }
 
 export function sexText(s) {
