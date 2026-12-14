@@ -101,6 +101,13 @@ function omHtml(om) {
   return `<span class="om"><b>${esc(shortOm(om))}</b></span>`;
 }
 
+// Geschlecht als deutliches Symbol (bei Kühen nicht nötig, die sind immer weiblich)
+function sexIcon(a) {
+  if (a.sex === 'M') return '<span class="sex sex-m" title="männlich">♂</span>';
+  if (a.sex === 'W') return '<span class="sex sex-w" title="weiblich">♀</span>';
+  return '<span class="row-icon">🐮</span>';
+}
+
 function badge(text, cls = '') {
   return `<span class="badge ${cls}">${esc(text)}</span>`;
 }
@@ -269,14 +276,14 @@ function animalRow(a) {
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
-    sub.push(`${sexText(a.sex)}, ${ageText(a.birth)}`);
+    sub.push(ageText(a.birth));
     sub.push(m ? `Mutter: ${esc(m.name || shortOm(m.om))} ${a.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}` : 'Mutter offen');
   } else {
-    sub.push(`${sexText(a.sex)}, ${ageText(a.birth)}`);
+    sub.push(ageText(a.birth));
   }
   if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
-    <span class="row-icon">${a.role === 'kalb' ? '🐮' : '🐄'}</span>
+    ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
     <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}
       <small>${sub.join(' · ')}</small></span>
     <span class="row-go">›</span></a>`;
@@ -340,7 +347,7 @@ async function viewTier(id) {
   const facts = [
     ['Ohrmarke', `<span class="om-full">${esc(a.om)}</span>`],
     ['Rolle', esc(ROLLEN[a.role] || a.role)],
-    ['Geschlecht', esc(sexText(a.sex))],
+    ['Geschlecht', a.role === 'kuh' ? '' : `${a.sex ? sexIcon(a) : ''} ${esc(sexText(a.sex))}`],
     ['Geburt', a.birth ? `${fmtDate(a.birth)} <span class="muted">(${ageText(a.birth)})</span>` : ''],
     ['Rasse', esc(a.breed)],
     ['Herkunft', a.origin === 'nachzucht' ? 'am Betrieb geboren' : a.origin === 'zukauf' ? `zugekauft${a.zugang ? ' am ' + fmtDate(a.zugang) : ''}` : ''],
@@ -353,9 +360,9 @@ async function viewTier(id) {
   if (a.role === 'kuh') {
     const kids = calvesOf(a, true);
     family = `<div class="card"><h3>Kälber</h3>${kids.length ? kids.map(k =>
-      `<a class="row" href="#/tier/${encodeURIComponent(k.id)}"><span class="row-icon">🐮</span>
+      `<a class="row" href="#/tier/${encodeURIComponent(k.id)}">${sexIcon(k)}
         <span class="row-main"><b>${esc(k.name || shortOm(k.om))}</b> ${k.damType === 'amme' ? badge('Amme', 'b-amme') : badge('leiblich', 'b-ok')}
-        ${k.status === 'archiv' ? badge('Archiv', 'b-arch') : ''}<small>geb. ${fmtDate(k.birth)} · ${sexText(k.sex)}</small></span><span class="row-go">›</span></a>`).join('')
+        ${k.status === 'archiv' ? badge('Archiv', 'b-arch') : ''}<small>geb. ${fmtDate(k.birth)}</small></span><span class="row-go">›</span></a>`).join('')
       : '<p class="muted">Kein Kalb zugeordnet.</p>'}</div>`;
   } else if (a.role === 'kalb') {
     const m = a.damId ? byId[a.damId] : null;
@@ -378,7 +385,7 @@ async function viewTier(id) {
   main().innerHTML = `
     <a class="back" href="#/${a.status === 'archiv' ? 'archiv' : 'tiere'}">‹ ${a.status === 'archiv' ? 'Archiv' : 'Tiere'}</a>
     <div class="card head">
-      <div class="head-title"><span class="big">${esc(a.name || '(ohne Name)')}</span> ${omHtml(a.om)}</div>
+      <div class="head-title">${a.role === 'kuh' ? '' : (a.sex ? sexIcon(a) : '')}<span class="big">${esc(a.name || '(ohne Name)')}</span> ${omHtml(a.om)}</div>
       ${a.status === 'archiv' ? `<p>${badge('Archiv', 'b-arch')} ${a.abgang ? esc(a.abgang.art) + ' am ' + fmtDate(a.abgang.datum) : ''}</p>
         ${a.abgang && a.abgang.notiz ? `<p class="pre">${esc(a.abgang.notiz)}</p>` : ''}` : ''}
       <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
@@ -447,7 +454,7 @@ function animalFormHtml(a, isNew) {
       <label>Ohrmarke *<input name="om" required value="${esc(a.om)}" placeholder="AT123456789" autocapitalize="characters"></label>
       <label>Name<input name="name" value="${esc(a.name)}"></label>
       <label>Rolle<select name="role">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, a.role)).join('')}</select></label>
-      <label>Geschlecht<select name="sex">${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
+      <label id="sex-field">Geschlecht<select name="sex">${opt('W', 'weiblich', a.sex)}${opt('M', 'männlich', a.sex)}</select></label>
       <label>Geburtsdatum<input type="date" name="birth" value="${esc(a.birth)}"></label>
       <label>Rasse<input name="breed" value="${esc(a.breed)}" placeholder="z. B. FL oder WB x PI"></label>
       <label>Herkunft<select name="origin">${opt('', '–', a.origin)}${opt('nachzucht', 'am Betrieb geboren', a.origin)}${opt('zukauf', 'zugekauft', a.origin)}</select></label>
@@ -464,6 +471,14 @@ function editAnimal(a) {
   const isNew = !a;
   const draft = a ? { ...a } : { role: 'kuh', sex: 'W', status: 'aktiv' };
   modal(animalFormHtml(draft, isNew), (wrap, close) => {
+    const roleSel = $('select[name="role"]', wrap);
+    const syncSex = () => {
+      const isCow = roleSel.value === 'kuh';
+      $('#sex-field', wrap).style.display = isCow ? 'none' : '';
+      if (isCow) $('select[name="sex"]', wrap).value = 'W';
+    };
+    roleSel.addEventListener('change', syncSex);
+    syncSex();
     $('#af', wrap).addEventListener('submit', async e => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -858,8 +873,8 @@ function drawImportPreview() {
             <select data-amme="${i}">${opt('', '– später zuordnen –', n.ammeId)}${cows.map(c => opt(c.id, c.label, n.ammeId)).join('')}</select></label>`;
     }
     return `<div class="imp">
-      <div><b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
-      <small>${esc(sexText(n.sex))} · geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
+      <div>${n.role === 'kuh' ? '' : sexIcon(n)}<b>${esc(n.name || '(ohne Name)')}</b> ${omHtml(n.om)}</div>
+      <small>geb. ${fmtDate(n.birth)} (${ageText(n.birth)}) · ${esc(n.breed)} · ${esc(fieldText('origin', n.origin))}${n.zugang ? ' ' + fmtDate(n.zugang) : ''}</small>
       <label class="inline">Rolle <select data-role="${i}">${Object.entries(ROLLEN).map(([k, l]) => opt(k, l, n.role)).join('')}</select></label>
       ${mother}</div>`;
   }).join('');

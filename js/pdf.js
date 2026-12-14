@@ -18,16 +18,16 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
   doc.text('Kühe', 14, y + 4);
   doc.autoTable({
     startY: y + 6,
-    head: [['Nr.', 'Name', 'Rasse', 'Geburt', 'Alter', 'Zitzen', 'Kalb', 'Ohrmarke']],
+    head: [['Nr.', 'Name', 'Rasse', 'Geburt', 'Alter', 'Zitzen', 'Kalb']],
     body: cows.map(c => {
       const k = currentCalf(c);
       return [shortOm(c.om), c.name || '', c.breed || '', fmtDate(c.birth), ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
-        k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–', c.om];
+        k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–'];
     }),
     headStyles: head,
     styles: { fontSize: 9, cellPadding: 1.6 },
-    columnStyles: { 0: { fontStyle: 'bold' }, 5: { halign: 'center' }, 7: { textColor: 110, fontSize: 8 } }
+    columnStyles: { 0: { fontStyle: 'bold' }, 5: { halign: 'center' } }
   });
 
   y = doc.lastAutoTable.finalY + 8;
@@ -35,16 +35,16 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
   doc.text('Kälber', 14, y);
   doc.autoTable({
     startY: y + 2,
-    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter', 'leiblich/Amme', 'Ohrmarke']],
+    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter', 'leiblich/Amme']],
     body: calves.map(k => {
       const m = k.damId ? byId[k.damId] : null;
       return [shortOm(k.om), k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
         m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–'),
-        k.damType === 'amme' ? 'Amme' : (m ? 'leiblich' : ''), k.om];
+        k.damType === 'amme' ? 'Amme' : (m ? 'leiblich' : '')];
     }),
     headStyles: head,
     styles: { fontSize: 9, cellPadding: 1.6 },
-    columnStyles: { 0: { fontStyle: 'bold' }, 7: { textColor: 110, fontSize: 8 } }
+    columnStyles: { 0: { fontStyle: 'bold' } }
   });
 
   if (others.length) {
@@ -53,8 +53,8 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
     doc.text('Weitere Tiere', 14, y);
     doc.autoTable({
       startY: y + 2,
-      head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Rasse', 'Ohrmarke']],
-      body: others.map(a => [shortOm(a.om), a.name || '', sexText(a.sex), fmtDate(a.birth), ageText(a.birth, today), a.breed || '', a.om]),
+      head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Rasse']],
+      body: others.map(a => [shortOm(a.om), a.name || '', sexText(a.sex), fmtDate(a.birth), ageText(a.birth, today), a.breed || '']),
       headStyles: head,
       styles: { fontSize: 9, cellPadding: 1.6 }
     });
