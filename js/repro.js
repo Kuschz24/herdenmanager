@@ -54,14 +54,23 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const lastCalving = calvings[calvings.length - 1] || null;
   const cyc = evs.filter(e => !lastCalving || e.date > lastCalving);
   const belegungen = cyc.filter(e => e.type === 'belegung');
-  const lastBel = belegungen[belegungen.length - 1] || null;
-  const tu = lastBel ? cyc.filter(e => e.type === 'tu' && e.date >= lastBel.date).pop() || null : null;
+  // Gescheiterte Belegung: danach kam eine negative TU (vor der nächsten Belegung).
+  // Sie zählt nur noch für die Statistik als Versuch, nicht mehr als laufende Belegung.
+  const failedIds = new Set();
+  belegungen.forEach((b, i) => {
+    const next = belegungen[i + 1];
+    if (cyc.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date))) failedIds.add(b.id);
+  });
+  const lastAny = belegungen[belegungen.length - 1] || null;
+  const lastBel = lastAny && !failedIds.has(lastAny.id) ? lastAny : null;
+  const tu = lastBel ? cyc.filter(e => e.type === 'tu' && e.result !== 'negativ' && e.date >= lastBel.date).pop() || null : null;
+  const negTu = lastAny && !lastBel ? cyc.filter(e => e.type === 'tu' && e.result === 'negativ' && e.date >= lastAny.date).pop() || null : null;
   const tragezeit = Number(cow.tragezeit) || set.tragezeit;
   const intervall = Number(cow.brunstIntervall) || set.brunstIntervall;
 
   let status = 'offen';
-  // Aus der RDV-Liste: ein Sollkalbedatum gilt als bestätigte Trächtigkeit (TU-Datum unbekannt)
-  if (lastBel) status = tu ? (tu.result === 'negativ' ? 'leer' : 'traechtig') : lastBel.sollKalbung ? 'traechtig' : 'belegt';
+  // trächtig erst nach positiver TU; ein Sollkalbedatum aus der RDV-Liste allein bestätigt nichts
+  if (lastBel) status = tu ? 'traechtig' : 'belegt';
 
   const expectedCalving = (status === 'belegt' || status === 'traechtig')
     ? (lastBel.sollKalbung || addDays(lastBel.date, tragezeit)) : null;
@@ -99,7 +108,7 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const fruchtbBeh = evs.filter(e => e.type === 'behandlung' && e.art === 'Fruchtbarkeitsbehandlung');
 
   return {
-    status, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
+    status, failedIds, negTu, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
     expectedCalving, vorlaeufig: status === 'belegt', nextBrunst, zkz, zkzLast: zkz[zkz.length - 1] ?? null, zkzAvg,
     versuche, versucheAvg: versuche.length ? versuche.reduce((s, x) => s + x, 0) / versuche.length : null,
     fruchtbBehZyklus: fruchtbBeh.filter(e => !lastCalving || e.date > lastCalving).length,
@@ -107,7 +116,10 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   };
 }
 
-export const STATUS_TEXT = { offen: 'nicht belegt', leer: 'leer (TU negativ)', belegt: 'belegt', traechtig: 'trächtig' };
+export const STATUS_TEXT = { offen: 'nicht belegt', belegt: 'belegt', traechtig: 'trächtig' };
+
+// Frühester Tag für eine Trächtigkeitsuntersuchung nach der Belegung
+export const TU_MIN_TAGE = 30;
 
 // Laufende Wartezeit (essbares Gewebe) eines Tieres: letztes Enddatum ab heute, sonst null
 export function wartezeitBis(animalId, allEvents, today = todayIso()) {
@@ -131,15 +143,15 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
 
   for (const cow of act.filter(a => a.role === 'kuh')) {
     const st = cowState(cow, animals, allEvents, set, today);
-    if (st.status === 'offen' && st.lastCalving) {
+    if (st.status === 'offen' && st.lastCalving && !st.negTu) {
       push({ kind: 'beleg-ab', date: st.belegAbDate, animalId: cow.id, title: 'Belegung ab jetzt möglich',
         detail: `Tag ${set.belegAb} nach der Kalbung · Zieltag ${fmtDate(st.zielDate)}`, open: false, action: 'belegung' });
       push({ kind: 'beleg-ziel', date: st.zielDate, animalId: cow.id, title: 'Zieltag Belegung',
         detail: `für ${set.zielZkz} Tage Zwischenkalbezeit`, open: true, action: 'belegung' });
     }
-    if (st.status === 'leer') {
-      push({ kind: 'neu-belegen', date: st.tu.date, animalId: cow.id, title: 'Neu belegen (TU negativ)',
-        detail: 'Eventuell Fruchtbarkeitsbehandlung mit dem Tierarzt besprechen', open: true, action: 'belegung', ref: st.tu.id });
+    if (st.status === 'offen' && st.negTu) {
+      push({ kind: 'neu-belegen', date: st.negTu.date, animalId: cow.id, title: 'Neu belegen (TU negativ)',
+        detail: 'Eventuell Fruchtbarkeitsbehandlung mit dem Tierarzt besprechen', open: true, action: 'belegung', ref: st.negTu.id });
     }
     if (st.nextBrunst) {
       const um = st.status === 'belegt';
@@ -148,7 +160,7 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
         detail: `Brunst erwartet um ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
     }
     if (st.status === 'belegt') {
-      push({ kind: 'tu', date: addDays(st.lastBel.date, set.tuTage), animalId: cow.id, title: 'Trächtigkeitsuntersuchung',
+      push({ kind: 'tu', date: addDays(st.lastBel.date, Math.max(TU_MIN_TAGE, set.tuTage)), animalId: cow.id, title: 'Trächtigkeitsuntersuchung',
         detail: `Belegung vom ${fmtDate(st.lastBel.date)}`, open: true, action: 'tu', ref: st.lastBel.id });
     }
     if (st.expectedCalving) {

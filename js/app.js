@@ -4,7 +4,7 @@ import * as db from './db.js';
 import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday } from './util.js';
 import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv } from './csv.js';
 import { buildTierlistePdf, buildTablePdf } from './pdf.js';
-import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, buildTermine, termineInRange } from './repro.js';
+import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
 export const APP_VERSION = '2.0.0';
@@ -846,7 +846,7 @@ async function makePdf() {
     calves: sortAnimals(act.filter(a => a.role === 'kalb')).sort((a, b) => (b.birth || '').localeCompare(a.birth || '')),
     others: sortAnimals(act.filter(a => a.role !== 'kuh' && a.role !== 'kalb')),
     byId, currentCalf,
-    stateOf, wartezeit: id => wartezeitBis(id, events),
+    stateOf, sollCell, wartezeit: id => wartezeitBis(id, events),
     nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
@@ -1200,7 +1200,7 @@ function buildRdvState(parsed) {
     const text = [];
     adds.forEach(e => text.push(`${e.type === 'kalbung' ? 'Kalbung' : 'Belegung'} ${fmtDate(e.date)}`));
     updates.forEach(e => text.push(`Sollkalbedatum zur Belegung ${fmtDate(e.date)}`));
-    const soll = belNow && r.soll ? `trächtig, Kalbung ${fmtDate(r.soll)}` : belNow ? 'belegt, TU offen' : 'nicht belegt';
+    const soll = belNow && r.soll ? `belegt, Soll-Kalbedatum ${fmtDate(r.soll)} (rot bis zur positiven TU)` : belNow ? 'belegt, TU offen' : 'nicht belegt';
     cows.push({ a, r, adds, updates, text, soll, take: adds.length + updates.length > 0 });
   }
   return { cows, skipped };
@@ -1219,7 +1219,7 @@ function drawRdvPreview() {
       <span><b>${esc(c.a.name || '')}</b> ${omHtml(c.a.om)}<small>${esc(c.text.join(' · '))}<br>Danach: ${esc(c.soll)}</small></span></label></div>`).join('')}` : ''}
     ${same.length ? `<p class="muted small">Schon aktuell: ${same.map(c => esc(c.a.name || shortOm(c.a.om))).join(', ')}</p>` : ''}
     ${st.skipped.length ? `<p class="muted small">Nicht übernommen: ${st.skipped.map(esc).join(', ')}</p>` : ''}
-    <p class="muted small">Ein Sollkalbedatum gilt als bestätigte Trächtigkeit, die App rechnet dann mit diesem Datum. Fehlt es, steht die Kuh auf „belegt, TU offen“.</p>
+    <p class="muted small">Das Sollkalbedatum aus RDV übernimmt die App als erwartete Kalbung. Es bleibt rot, bis du bei der Kuh eine positive TU einträgst, dann wird es grün.</p>
     <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply" ${changed.length ? '' : 'disabled'}>Übernehmen</button></div>`;
   $$('[data-rdv]').forEach(c => c.addEventListener('change', () => { st.cows[c.dataset.rdv].take = c.checked; }));
   $('#cancel').addEventListener('click', () => { rdvState = null; location.hash = '#/mehr'; });
@@ -1267,11 +1267,16 @@ function stateOf(cow) {
 
 function cowStatusBadge(cow) {
   const st = stateOf(cow);
+  // Soll-Kalbedatum: rot bis zur positiven TU, danach grün
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
-  if (st.status === 'belegt') return badge(`belegt ${fmtShort(st.lastBel.date)}`, 'b-bel');
-  if (st.status === 'leer') return badge('leer – neu belegen', 'b-warn');
+  if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
+  if (st.negTu) return badge('TU negativ – neu belegen', 'b-warn');
   if (st.dpp !== null) return badge(`nicht belegt · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
+}
+
+function sollHtml(st) {
+  return `<b class="${st.status === 'traechtig' ? 'soll-ok' : 'soll-open'}">${fmtDate(st.expectedCalving)}</b>`;
 }
 
 function eventTitle(e) {
@@ -1287,10 +1292,10 @@ function eventTitle(e) {
   }
 }
 
-function eventRowHtml(e) {
+function eventRowHtml(e, failed) {
   const t = EVENT_TYPES[e.type] || {};
-  return `<button class="row" data-ev="${esc(e.id)}"><span class="row-icon">${t.icon || '•'}</span>
-    <span class="row-main"><b>${esc(eventTitle(e))}</b><small>${fmtDate(e.date)}${e.uhrzeit ? ' ' + esc(e.uhrzeit) : ''}${e.betrag ? ` · ${esc(e.betrag)} €` : ''}${e.quelle === 'rdv' ? ' · aus RDV-Liste' : ''}</small>
+  return `<button class="row ${failed ? 'ev-failed' : ''}" data-ev="${esc(e.id)}"><span class="row-icon">${t.icon || '•'}</span>
+    <span class="row-main"><b>${esc(eventTitle(e))}</b>${failed ? ' ' + badge('gescheitert', 'b-arch') : ''}<small>${fmtDate(e.date)}${e.uhrzeit ? ' ' + esc(e.uhrzeit) : ''}${e.betrag ? ` · ${esc(e.betrag)} €` : ''}${e.quelle === 'rdv' ? ' · aus RDV-Liste' : ''}</small>
     ${e.note ? `<span class="pre small">${esc(e.note)}</span>` : ''}</span><span class="row-go">›</span></button>`;
 }
 
@@ -1304,9 +1309,9 @@ function reproHtml(a) {
     const facts = [];
     facts.push(['Stand', `<b>${STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
     if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
-    if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}, zuletzt ${fmtDate(st.lastBel.date)}`]);
-    if (st.expectedCalving) facts.push(['Kalbung erwartet', `<b>${fmtDate(st.expectedCalving)}</b>${st.vorlaeufig ? ' <span class="muted">(vorläufig)</span>' : ''}`]);
-    if ((st.status === 'offen' || st.status === 'leer') && st.zielDate) {
+    if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
+    if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);
+    if (st.status === 'offen' && st.zielDate) {
       const diff = daysBetween(todayIso(), st.zielDate);
       facts.push(['Belegung', `ab ${fmtDate(st.belegAbDate)}, Zieltag ${fmtDate(st.zielDate)} <span class="${diff < 0 ? 'warn-text' : 'muted'}">(${diff >= 0 ? 'in ' + diff : Math.abs(diff) + ' Tage vorbei,'} ${diff >= 0 ? 'Tagen' : 'ZKZ wird länger'})</span>`]);
     }
@@ -1342,8 +1347,15 @@ function reproHtml(a) {
 
 function eventsCardHtml(a) {
   const list = eventsOf(events, a.id).reverse();
+  const failed = a.role === 'kuh' ? stateOf(a).failedIds : new Set();
+  // gescheiterte Belegungen auch aus früheren Zyklen markieren
+  const bels = list.filter(e => e.type === 'belegung').reverse();
+  bels.forEach((b, i) => {
+    const next = bels[i + 1];
+    if (list.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date))) failed.add(b.id);
+  });
   return `<div class="card"><h3>Ereignisse</h3>
-    <div class="list">${list.map(eventRowHtml).join('') || '<p class="muted">Noch keine Ereignisse.</p>'}</div></div>`;
+    <div class="list">${list.map(e => eventRowHtml(e, failed.has(e.id))).join('') || '<p class="muted">Noch keine Ereignisse.</p>'}</div></div>`;
 }
 
 function bindRepro(a) {
@@ -1455,6 +1467,10 @@ function editEvent(ev, after) {
       e.preventDefault();
       const f = new FormData(e.target);
       const obj = { ...ev, date: f.get('date'), note: (f.get('note') || '').trim() };
+      if (ev.type === 'tu' && st && st.lastBel && f.get('result') === 'positiv' && daysBetween(st.lastBel.date, obj.date) < TU_MIN_TAGE) {
+        toast(`Eine positive TU ist frühestens ${TU_MIN_TAGE} Tage nach der Belegung möglich (ab ${fmtDate(addDays(st.lastBel.date, TU_MIN_TAGE))}).`);
+        return;
+      }
       ['quelle', 'stier', 'result', 'uhrzeit', 'verlauf', 'art', 'mittel', 'methode'].forEach(k => { if (f.has(k)) obj[k] = String(f.get(k)).trim(); });
       if (f.has('betrag')) obj.betrag = String(f.get('betrag')).trim().replace(',', '.');
       if (f.has('wartezeit')) obj.wartezeit = Math.max(0, Number(f.get('wartezeit')) || 0);
@@ -1612,7 +1628,7 @@ function kalbelisteData() {
       zkzLastAvg: lastZkz.length ? Math.round(lastZkz.reduce((s, x) => s + x, 0) / lastZkz.length) : null,
       versAvg: vers.length ? vers.reduce((s, x) => s + x, 0) / vers.length : null,
       count: { traechtig: rows.filter(r => r.st.status === 'traechtig').length, belegt: rows.filter(r => r.st.status === 'belegt').length,
-        offen: rows.filter(r => r.st.status === 'offen' || r.st.status === 'leer').length }
+        offen: rows.filter(r => r.st.status === 'offen').length }
     }
   };
 }
@@ -1623,7 +1639,7 @@ function viewKalbeliste() {
   const calfTxt = k => k ? `${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–';
   const row = ({ c, st, kalb }) => `<a class="row" href="#/tier/${encodeURIComponent(c.id)}"><span class="row-icon">🐄</span>
     <span class="row-main"><b>${esc(c.name || '')}</b> ${omHtml(c.om)} ${cowStatusBadge(c)}
-    <small>${st.expectedCalving ? `Kalbung <b>${fmtDate(st.expectedCalving)}</b>${st.vorlaeufig ? ' (vorläufig)' : ''} · belegt ${fmtDate(st.lastBel.date)}`
+    <small>${st.expectedCalving ? `Kalbung ${sollHtml(st)} · belegt ${fmtDate(st.lastBel.date)}`
       : st.lastCalving ? `letzte Kalbung ${fmtDate(st.lastCalving)}` : 'keine Kalbung erfasst'}
       · Kalb: ${calfTxt(kalb)}${st.zkzLast !== null ? ` · ZKZ ${st.zkzLast} T.` : ''}</small></span><span class="row-go">›</span></a>`;
   main().innerHTML = `
@@ -1640,15 +1656,20 @@ function viewKalbeliste() {
   $('#k-pdf').addEventListener('click', async () => {
     if (!window.jspdf) { toast('PDF-Baustein fehlt. App einmal mit Internet öffnen.'); return; }
     const pr = ({ c, st, kalb }) => [shortOm(c.om), c.name || '', st.lastBel ? fmtDate(st.lastBel.date) : '',
-      st.expectedCalving ? fmtDate(st.expectedCalving) : '', STATUS_TEXT[st.status] + (st.vorlaeufig ? ' (vorl.)' : ''),
+      st.expectedCalving ? sollCell(st) : '', STATUS_TEXT[st.status] + (st.vorlaeufig ? ' (TU offen)' : ''),
       kalb ? (kalb.name || shortOm(kalb.om)) + (kalb.damType === 'amme' ? ' (Amme)' : '') : '–', st.zkzLast !== null ? String(st.zkzLast) : ''];
-    const head = ['Nr.', 'Name', 'Belegt', 'Kalbung erw.', 'Stand', 'Kalb (geht vorher ab)', 'ZKZ'];
+    const head = ['Nr.', 'Name', 'Belegt', 'Soll-Kalbung', 'Stand', 'Kalb (geht vorher ab)', 'ZKZ'];
     const sections = [{ title: 'Erwartete Kalbungen', head, body: mit.length ? mit.map(pr) : [['', '', '', '', 'keine', '', '']] }];
     if (ohne.length) sections.push({ title: 'Noch nicht trächtig', head, body: ohne.map(pr) });
     const blob = buildTablePdf({ title: 'Kalbeliste', subtitle: `Stand ${fmtDate(todayIso())} · Ø ZKZ ${herd.zkzLastAvg ?? '–'} Tage`, sections });
     const r = await shareOrDownload(new File([blob], `Kalbeliste-${todayIso()}.pdf`, { type: 'application/pdf' }), 'Kalbeliste');
     if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
   });
+}
+
+// PDF-Zelle für das Soll-Kalbedatum: rot bis zur positiven TU, danach grün
+function sollCell(st) {
+  return { content: fmtDate(st.expectedCalving), styles: { textColor: st.status === 'traechtig' ? [46, 110, 58] : [179, 38, 30], fontStyle: 'bold' } };
 }
 
 // Nächster Termin eines Tieres (für die Tierliste)

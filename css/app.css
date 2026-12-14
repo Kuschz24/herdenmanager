@@ -198,3 +198,6 @@ h3.sec { margin: 16px 4px 6px; }
 .strip-termin { background: #e1f0e3; color: var(--green-d); border-color: #b9dcbf; text-decoration: none; display: block; }
 .nav a { font-size: 12px; }
 .row-main .pre.small { display: block; color: var(--text); margin-top: 2px; }
+.soll-ok { color: var(--ok); }
+.soll-open { color: var(--red); }
+.ev-failed b { text-decoration: line-through; color: var(--muted); }

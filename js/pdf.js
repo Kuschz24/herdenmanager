@@ -1,7 +1,7 @@
 // Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
 import { fmtDate, ageText, todayIso, sexText, shortOm } from './util.js';
 
-export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, wartezeit, nextTermin }) {
+export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, wartezeit, nextTermin }) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const today = todayIso();
@@ -18,7 +18,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
   doc.text('Kühe', 14, y + 4);
   doc.autoTable({
     startY: y + 6,
-    head: [['Nr.', 'Name', 'Alter', 'Zitzen', 'Kalb', 'Trächtig', 'Kalbung erw.', 'Nächster Termin']],
+    head: [['Nr.', 'Name', 'Alter', 'Zitzen', 'Kalb', 'Trächtig', 'Soll-Kalbung', 'Nächster Termin']],
     body: cows.map(c => {
       const k = currentCalf(c);
       const st = stateOf(c);
@@ -27,7 +27,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
       return [shortOm(c.om), c.name || '', ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
         k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–',
-        tr, st.expectedCalving ? fmtDate(st.expectedCalving) + (st.vorlaeufig ? ' ?' : '') : '',
+        tr, st.expectedCalving ? sollCell(st) : '',
         (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
     }),
     headStyles: head,
