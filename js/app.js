@@ -575,7 +575,7 @@ function calvingStats(cow) {
 function currentCalfFact(cow) {
   // alle Kälber, die derzeit bei der Kuh sind (leiblich und Amme)
   const kids = calvesOf(cow);
-  return [[kids.length > 1 ? 'Kälber' : 'Kalb', kids.length ? kids.map(k => `${esc(k.name || '')} <span class="om"><b>${esc(shortOm(k.om))}</b></span>${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}`).join('<br>') : '<span class="muted">kein Kalb</span>']];
+  return [[kids.length > 1 ? 'Kälber' : 'Kalb', kids.length ? kids.map(k => `${esc(k.name || '')} <span class="om"><b>${esc(shortOm(k.om))}</b></span>${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}`).join('<br>') : (cow.status === 'archiv' ? '<span class="muted">kein Kalb</span>' : badge('trocken', 'b-trocken') + ' <span class="muted">kein Kalb mehr bei der Kuh</span>')]];
 }
 
 function calvingFacts(cow) {
@@ -863,7 +863,7 @@ async function makePdf() {
     calves: sortAnimals(act.filter(a => a.role === 'kalb')).sort((a, b) => (b.birth || '').localeCompare(a.birth || '')),
     others: sortAnimals(act.filter(a => a.role !== 'kuh' && a.role !== 'kalb')),
     byId, currentCalf,
-    stateOf, sollCell, wartezeit: id => wartezeitBis(id, events),
+    stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events),
     nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
@@ -1327,14 +1327,25 @@ function stateOf(cow) {
   return cowState(cow, animals, events, settings);
 }
 
+// Trocken: kein Kalb (leiblich oder Amme) mehr bei der Kuh. Endet von selbst mit der nächsten Kalbung oder einem Ammenkalb.
+function isTrocken(cow) {
+  return cow.role === 'kuh' && cow.status !== 'archiv' && calvesOf(cow).length === 0;
+}
+
 function cowStatusBadge(cow) {
+  const b = cowFertBadge(cow);
+  return b + (isTrocken(cow) ? (b ? ' ' : '') + badge('trocken', 'b-trocken') : '');
+}
+
+// Status nach dem letzten Ereignis: gekalbt → belegt → trächtig (bzw. nicht belegt nach negativer TU)
+function cowFertBadge(cow) {
   const st = stateOf(cow);
   // Eigene Farbe: Kuh wird nicht mehr belegt (z. B. aus Altersgründen)
   if (cow.keineBelegung) return badge(`wird nicht mehr belegt${st.expectedCalving ? ' · Kalbung ' + fmtShort(st.expectedCalving) : ''}`, 'b-ende');
   // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
   if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
-  if (st.dpp !== null) return badge(`nicht belegt · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
+  if (st.dpp !== null) return badge(`${st.negTu ? 'nicht belegt' : 'gekalbt'} · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
 }
 
@@ -1371,7 +1382,7 @@ function reproHtml(a) {
     const st = stateOf(a);
     const facts = [];
     if (a.keineBelegung) facts.push(['Stand', `<b class="ende-text">wird nicht mehr belegt</b>`]);
-    else facts.push(['Stand', `<b>${STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
+    else facts.push(['Stand', `<b>${st.status === 'offen' && st.lastCalving && !st.negTu ? 'gekalbt' : STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
     if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
     if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
     if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);

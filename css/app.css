@@ -208,3 +208,5 @@ h3.sec { margin: 16px 4px 6px; }
 .b-schlacht { background: #f3e6d6; color: #7a4a14; }
 .warn-item { margin: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .btn-small { min-height: 36px; padding: 4px 12px; font-size: 14px; }
+.b-trocken { background: #efe6c9; color: #6b5512; }
+.trocken-text { color: #6b5512; }

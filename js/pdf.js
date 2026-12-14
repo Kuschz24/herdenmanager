@@ -1,7 +1,7 @@
 // Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
 import { fmtDate, ageText, todayIso, sexText, shortOm } from './util.js';
 
-export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, wartezeit, nextTermin }) {
+export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, isTrocken, wartezeit, nextTermin }) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const today = todayIso();
@@ -26,7 +26,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
       const wz = wartezeit(c.id);
       return [shortOm(c.om), c.name || '', ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
-        k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–',
+        k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : (isTrocken(c) ? 'trocken' : '–'),
         tr, st.expectedCalving ? sollCell(st) : '',
         (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)}  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
     }),
