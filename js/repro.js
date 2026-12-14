@@ -5,13 +5,13 @@ import { addDays, daysBetween, todayIso, fmtDate, fmtShort } from './util.js';
 // Standardwerte, alle unter Mehr → Einstellungen änderbar
 export const DEFAULTS = {
   tragezeit: 286,        // Tage Trächtigkeit (laut RDV-Liste von Michael: Belegung bis Sollkalbedatum)
-  tuTage: 35,            // Trächtigkeitsuntersuchung … Tage nach Belegung
+  tuTage: 30,            // Trächtigkeitsuntersuchung … Tage nach Belegung (frühestens Tag 30)
   kalbVorwarnung: 14,    // Tage vor der erwarteten Kalbung
   brunstIntervall: 21,   // Tage, je Kuh änderbar
   brunstVorlauf: 2,      // Tage vor der erwarteten Brunst erinnern
   belegAb: 40,           // frühestens ab Tag … nach der Kalbung belegen
   zielZkz: 365,          // Ziel-Zwischenkalbezeit
-  kastrationWochen: 2    // Erinnerung Kastration im Alter von … Wochen
+  kastrationTage: 30     // Erinnerung Kastration (nur männliche Kälber) im Alter von … Tagen
 };
 
 export const EVENT_TYPES = {
@@ -175,7 +175,7 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   // Kastration männlicher Kälber
   for (const k of act.filter(a => a.role === 'kalb' && a.sex === 'M' && a.birth && !a.keineKastration)) {
     if (allEvents.some(e => e.animalId === k.id && e.type === 'kastration')) continue;
-    push({ kind: 'kastration', date: addDays(k.birth, set.kastrationWochen * 7), animalId: k.id, title: 'Kastration',
+    push({ kind: 'kastration', date: addDays(k.birth, set.kastrationTage), animalId: k.id, title: 'Kastration',
       detail: `geb. ${fmtDate(k.birth)}`, open: true, action: 'kastration' });
   }
 

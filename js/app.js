@@ -918,13 +918,13 @@ async function askRestore(file) {
 // ---------- Einstellungen ----------
 const REPRO_FIELDS = [
   ['tragezeit', 'Trächtigkeitsdauer (Tage)', 270, 300],
-  ['tuTage', 'Trächtigkeitsuntersuchung … Tage nach Belegung', 14, 120],
+  ['tuTage', 'Trächtigkeitsuntersuchung … Tage nach Belegung (frühestens 30)', 30, 120],
   ['kalbVorwarnung', 'Vorwarnung Kalbung … Tage vorher', 1, 60],
   ['brunstIntervall', 'Brunstintervall (Tage)', 15, 30],
   ['brunstVorlauf', 'Erinnerung … Tage vor erwarteter Brunst', 0, 7],
   ['belegAb', 'Belegung frühestens ab Tag … nach Kalbung', 20, 120],
   ['zielZkz', 'Ziel-Zwischenkalbezeit (Tage)', 330, 450],
-  ['kastrationWochen', 'Erinnerung Kastration im Alter von … Wochen', 0, 52]
+  ['kastrationTage', 'Erinnerung Kastration (männliche Kälber) im Alter von … Tagen', 0, 365]
 ];
 async function viewEinstellungen() {
   setTitle('Einstellungen');
@@ -1339,7 +1339,7 @@ function reproHtml(a) {
       <button class="btn" data-new="behandlung">🩺 Behandlung</button>
       ${kastr ? '<button class="btn" data-new="kastration">✂️ Kastration</button>' : ''}
       <button class="btn" data-new="termin">📌 Termin</button></div>
-      ${kastr && !events.some(e => e.animalId === a.id && e.type === 'kastration') ? `<label class="check-line small"><input type="checkbox" id="no-kastr" ${a.keineKastration ? 'checked' : ''}> wird nicht kastriert (keine Erinnerung)</label>` : ''}
+      ${kastr && !events.some(e => e.animalId === a.id && e.type === 'kastration') ? `<label class="check-line small"><input type="checkbox" id="no-kastr" ${a.keineKastration ? 'checked' : ''}> Kastration entfällt (z. B. Ammenkalb, geht bald weg)</label>` : ''}
       </div>`;
   }
   return html;
@@ -1364,7 +1364,7 @@ function bindRepro(a) {
   if ($('#cow-own')) $('#cow-own').addEventListener('click', () => editCowOwn(a));
   if ($('#no-kastr')) $('#no-kastr').addEventListener('change', async e => {
     a.keineKastration = e.target.checked;
-    await saveAnimal(a, e.target.checked ? 'Keine Kastration' : 'Kastration geplant');
+    await saveAnimal(a, e.target.checked ? 'Kastration entfällt' : 'Kastration geplant');
     toast('Gespeichert');
   });
 }
@@ -1566,6 +1566,7 @@ function openTermin(t) {
       ${t.action ? `<button class="btn btn-primary btn-block" id="t-do">${ACTION_LABEL[t.action]}</button>` : ''}
       ${t.eventId ? '<button class="btn btn-block" id="t-edit">Termin bearbeiten</button>' : ''}
       ${a ? '<button class="btn btn-block" id="t-animal">Zum Tier</button>' : ''}
+      ${t.kind === 'kastration' ? '<button class="btn btn-block" id="t-nok">Kastration entfällt</button>' : ''}
       <button class="btn btn-block" id="t-done">✓ Erledigt, ausblenden</button>
       <button class="btn btn-block" data-close="">Schließen</button>
     </div>`, (wrap, close) => {
@@ -1573,6 +1574,13 @@ function openTermin(t) {
     if ($('#t-do', wrap)) $('#t-do', wrap).addEventListener('click', () => { close(); editEvent({ animalId: t.animalId, type: t.action }, back); });
     if ($('#t-edit', wrap)) $('#t-edit', wrap).addEventListener('click', () => { close(); editEvent(events.find(e => e.id === t.eventId), back); });
     if ($('#t-animal', wrap)) $('#t-animal', wrap).addEventListener('click', () => { close(); location.hash = '#/tier/' + encodeURIComponent(a.id); });
+    if ($('#t-nok', wrap)) $('#t-nok', wrap).addEventListener('click', async () => {
+      a.keineKastration = true;
+      await saveAnimal(a, 'Kastration entfällt');
+      close();
+      toast('Kastration entfällt');
+      back();
+    });
     $('#t-done', wrap).addEventListener('click', async () => {
       if (t.eventId) {
         const e = events.find(x => x.id === t.eventId);
