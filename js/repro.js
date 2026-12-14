@@ -60,9 +60,11 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const intervall = Number(cow.brunstIntervall) || set.brunstIntervall;
 
   let status = 'offen';
-  if (lastBel) status = tu ? (tu.result === 'negativ' ? 'leer' : 'traechtig') : 'belegt';
+  // Aus der RDV-Liste: ein Sollkalbedatum gilt als bestätigte Trächtigkeit (TU-Datum unbekannt)
+  if (lastBel) status = tu ? (tu.result === 'negativ' ? 'leer' : 'traechtig') : lastBel.sollKalbung ? 'traechtig' : 'belegt';
 
-  const expectedCalving = (status === 'belegt' || status === 'traechtig') ? addDays(lastBel.date, tragezeit) : null;
+  const expectedCalving = (status === 'belegt' || status === 'traechtig')
+    ? (lastBel.sollKalbung || addDays(lastBel.date, tragezeit)) : null;
   const dpp = lastCalving ? daysBetween(lastCalving, today) : null;
   const belegAbDate = lastCalving ? addDays(lastCalving, set.belegAb) : null;
   const zielDate = lastCalving ? addDays(lastCalving, set.zielZkz - tragezeit) : null;

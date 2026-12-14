@@ -2,9 +2,9 @@
 // Etappe 2: Fruchtbarkeit (Brunst, Belegung, TU, Kalbung, ZKZ), Behandlungen mit Wartezeit, Kastration, Termine
 import * as db from './db.js';
 import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday } from './util.js';
-import { decodeBytes, parseAmaCsv } from './csv.js';
+import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv } from './csv.js';
 import { buildTierlistePdf, buildTablePdf } from './pdf.js';
-import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, wartezeitBis, buildTermine, termineInRange } from './repro.js';
+import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
 export const APP_VERSION = '2.0.0';
@@ -25,6 +25,7 @@ let termRange = 'heute';
 let listFilter = { text: '', role: 'alle', order: 'alt' };
 let archFilter = { text: '', von: '', bis: '', kuh: '', order: 'neu' };
 let importState = null;
+let rdvState = null;
 
 // ---------- Daten ----------
 async function reload() {
@@ -1009,6 +1010,7 @@ function cowsForImport(st) {
 
 function viewImport() {
   setTitle('AMA-Import');
+  if (rdvState) { drawRdvPreview(); return; }
   if (!importState) {
     main().innerHTML = `
       <a class="back" href="#/mehr">‹ Mehr</a>
@@ -1019,6 +1021,7 @@ function viewImport() {
           <li>Hier auf „Datei auswählen“ tippen und die CSV-Datei wählen (meist im Ordner Downloads). Oder in der Dateien-App die Datei über „Teilen“ an den Herdenmanager schicken.</li>
           <li>Die Vorschau prüfen und mit „Übernehmen“ bestätigen.</li>
         </ol>
+        <p class="small">Hier lässt sich auch die <b>RDV-Liste</b> mit letzter Kalbung, letzter Belegung und Sollkalbedatum einlesen. Die App erkennt sie selbst.</p>
         <button class="btn btn-primary btn-block" id="pick">Datei auswählen</button>
         <p class="muted small">Der Import ergänzt nur. Eigene Eingaben wie Namen, Notizen, Fotos oder Mutter-Zuordnungen werden nie still überschrieben.</p>
       </div>`;
@@ -1035,6 +1038,14 @@ async function loadImportFile(file) {
   try {
     const text = decodeBytes(await file.arrayBuffer());
     if (/^\s*\{/.test(text) && text.includes('herdenmanager-sicherung')) { await askRestore(file); return; }
+    if (isRdvCsv(text)) {
+      rdvState = buildRdvState(parseRdvCsv(text));
+      rdvState.fileName = file.name;
+      importState = null;
+      location.hash = '#/import';
+      drawRdvPreview();
+      return;
+    }
     const parsed = parseAmaCsv(text);
     if (!parsed.rows.length) throw new Error('In der Datei wurden keine Tiere gefunden.');
     importState = buildImportState(parsed);
@@ -1164,6 +1175,73 @@ async function applyImport() {
   location.hash = '#/tiere';
 }
 
+// ---------- RDV-Liste: letzte Kalbung, letzte Belegung, Sollkalbedatum ----------
+function buildRdvState(parsed) {
+  const byOm = Object.fromEntries(active().map(a => [a.om, a]));
+  const cows = [];
+  const skipped = [];
+  for (const r of parsed.rows) {
+    const a = byOm[r.om];
+    if (!a) { skipped.push(`${r.name || shortOm(r.om)} (nicht im Bestand)`); continue; }
+    if (a.role !== 'kuh') continue; // Kälber stehen ohne Fruchtbarkeitsdaten in der Liste
+    const evs = eventsOf(events, a.id);
+    const calvs = calvingDates(a, animals, evs);
+    const adds = [];
+    const updates = [];
+    if (r.kalbung && !calvs.some(d => Math.abs(daysBetween(d, r.kalbung)) <= 3)) {
+      adds.push({ type: 'kalbung', date: r.kalbung, quelle: 'rdv' });
+    }
+    const belNow = r.bel && (!r.kalbung || r.bel > r.kalbung);
+    if (belNow) {
+      const ex = evs.find(e => e.type === 'belegung' && e.date === r.bel);
+      if (!ex) adds.push({ type: 'belegung', date: r.bel, quelle: 'rdv', sollKalbung: r.soll || '' });
+      else if ((ex.sollKalbung || '') !== (r.soll || '')) updates.push({ ...ex, sollKalbung: r.soll || '' });
+    }
+    const text = [];
+    adds.forEach(e => text.push(`${e.type === 'kalbung' ? 'Kalbung' : 'Belegung'} ${fmtDate(e.date)}`));
+    updates.forEach(e => text.push(`Sollkalbedatum zur Belegung ${fmtDate(e.date)}`));
+    const soll = belNow && r.soll ? `trächtig, Kalbung ${fmtDate(r.soll)}` : belNow ? 'belegt, TU offen' : 'nicht belegt';
+    cows.push({ a, r, adds, updates, text, soll, take: adds.length + updates.length > 0 });
+  }
+  return { cows, skipped };
+}
+
+function drawRdvPreview() {
+  const st = rdvState;
+  setTitle('RDV-Liste');
+  const changed = st.cows.filter(c => c.adds.length || c.updates.length);
+  const same = st.cows.filter(c => !c.adds.length && !c.updates.length);
+  main().innerHTML = `
+    <div class="card"><p><b>${esc(st.fileName || 'RDV-Liste')}</b>: ${st.cows.length} Kühe erkannt.</p>
+      <p>${changed.length} mit neuen Daten · ${same.length} schon aktuell</p></div>
+    ${changed.length ? `<h2>Wird übernommen</h2>${changed.map(c => `<div class="imp">
+      <label class="check"><input type="checkbox" data-rdv="${st.cows.indexOf(c)}" ${c.take ? 'checked' : ''}>
+      <span><b>${esc(c.a.name || '')}</b> ${omHtml(c.a.om)}<small>${esc(c.text.join(' · '))}<br>Danach: ${esc(c.soll)}</small></span></label></div>`).join('')}` : ''}
+    ${same.length ? `<p class="muted small">Schon aktuell: ${same.map(c => esc(c.a.name || shortOm(c.a.om))).join(', ')}</p>` : ''}
+    ${st.skipped.length ? `<p class="muted small">Nicht übernommen: ${st.skipped.map(esc).join(', ')}</p>` : ''}
+    <p class="muted small">Ein Sollkalbedatum gilt als bestätigte Trächtigkeit, die App rechnet dann mit diesem Datum. Fehlt es, steht die Kuh auf „belegt, TU offen“.</p>
+    <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply" ${changed.length ? '' : 'disabled'}>Übernehmen</button></div>`;
+  $$('[data-rdv]').forEach(c => c.addEventListener('change', () => { st.cows[c.dataset.rdv].take = c.checked; }));
+  $('#cancel').addEventListener('click', () => { rdvState = null; location.hash = '#/mehr'; });
+  $('#apply').addEventListener('click', async () => {
+    const now = Date.now();
+    const out = [];
+    let n = 0;
+    for (const c of st.cows.filter(x => x.take)) {
+      c.adds.forEach(e => out.push({ ...e, id: db.newId(), animalId: c.a.id, note: '', created: now, updated: now }));
+      c.updates.forEach(e => out.push({ ...e, updated: now }));
+      n++;
+    }
+    await db.putMany('events', out);
+    const label = `RDV-Liste: ${n} Kühe, ${out.length} Einträge`;
+    await db.journal('import', null, null, null, label);
+    await reload();
+    rdvState = null;
+    toast(label);
+    location.hash = '#/kalbeliste';
+  });
+}
+
 // Datei, die über "Teilen" an die App geschickt wurde
 async function checkSharedFile() {
   if (!location.search.includes('shared=1') || !('caches' in window)) return;
@@ -1199,7 +1277,7 @@ function cowStatusBadge(cow) {
 function eventTitle(e) {
   switch (e.type) {
     case 'brunst': return `Brunst nicht genutzt${e.quelle === 'smaxtec' ? ' (smaXtec)' : ''}`;
-    case 'belegung': return `Belegung${e.stier ? ': ' + e.stier : ''}`;
+    case 'belegung': return `Belegung${e.stier ? ': ' + e.stier : ''}${e.sollKalbung ? ' · Soll-Kalbung ' + fmtShort(e.sollKalbung) : ''}`;
     case 'tu': return e.result === 'negativ' ? 'TU negativ – leer' : 'TU positiv – trächtig';
     case 'kalbung': return `Kalbung${e.verlauf ? ' · ' + e.verlauf : ''}`;
     case 'behandlung': return `${e.art || 'Behandlung'}${e.mittel ? ': ' + e.mittel : ''}${Number(e.wartezeit) > 0 ? ` · Wartezeit ${e.wartezeit} T.` : ''}`;
@@ -1212,7 +1290,7 @@ function eventTitle(e) {
 function eventRowHtml(e) {
   const t = EVENT_TYPES[e.type] || {};
   return `<button class="row" data-ev="${esc(e.id)}"><span class="row-icon">${t.icon || '•'}</span>
-    <span class="row-main"><b>${esc(eventTitle(e))}</b><small>${fmtDate(e.date)}${e.uhrzeit ? ' ' + esc(e.uhrzeit) : ''}${e.betrag ? ` · ${esc(e.betrag)} €` : ''}</small>
+    <span class="row-main"><b>${esc(eventTitle(e))}</b><small>${fmtDate(e.date)}${e.uhrzeit ? ' ' + esc(e.uhrzeit) : ''}${e.betrag ? ` · ${esc(e.betrag)} €` : ''}${e.quelle === 'rdv' ? ' · aus RDV-Liste' : ''}</small>
     ${e.note ? `<span class="pre small">${esc(e.note)}</span>` : ''}</span><span class="row-go">›</span></button>`;
 }
 
