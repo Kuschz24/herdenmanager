@@ -5,7 +5,7 @@ import { decodeBytes, parseAmaCsv } from './csv.js';
 import { buildTierlistePdf } from './pdf.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -278,6 +278,7 @@ function animalRow(a) {
   const ageAt = a.status === 'archiv' && a.abgang && a.abgang.datum ? a.abgang.datum : undefined;
   if (a.role === 'kuh') {
     const k = currentCalf(a);
+    if (a.birth) sub.push(ageText(a.birth, ageAt));
     sub.push(k ? `Kalb: ${esc(k.name || shortOm(k.om))}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}` : 'kein Kalb');
     if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
   } else if (a.role === 'kalb') {
