@@ -2,4 +2,5 @@
 *.csv
 *.xlsx
 herdenmanager-sicherung-*
+Herdenmanager-Sicherung_*
 node_modules/
