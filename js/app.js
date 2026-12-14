@@ -198,11 +198,11 @@ function route() {
   closeAllModals();
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' ? 'termine' : name;
+  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' || name === 'sammeltu' ? 'termine' : name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
-    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste };
+    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
@@ -233,6 +233,8 @@ async function fillStrip() {
     if (overdue.length) parts.push(`${overdue.length} überfällig`);
     items.push(`<a class="strip-item strip-termin" href="#/termine">📅 ${parts.join(' · ')} ›</a>`);
   }
+  const tuN = tuDueCows().length;
+  if (tuN) items.push(`<a class="strip-item strip-termin" href="#/sammeltu">🔍 TU fällig: ${tuN} ${tuN === 1 ? 'Kuh' : 'Kühe'} – eintragen ›</a>`);
   if (animals.length) {
     const days = await db.getMeta('backupDays', 7);
     const last = await lastBackup();
@@ -1600,6 +1602,7 @@ function viewTermine() {
   list.forEach(t => { (groups[t.date] = groups[t.date] || []).push(t); });
   const dayHead = d => { const diff = daysBetween(today, d); return `${diff === 0 ? 'Heute, ' : diff === 1 ? 'Morgen, ' : ''}${weekday(d)} ${fmtDate(d)}`; };
   main().innerHTML = `
+    ${tuDueCows().length ? `<a class="btn btn-primary btn-block" href="#/sammeltu">🔍 TU eintragen (${tuDueCows().length} ${tuDueCows().length === 1 ? 'Kuh' : 'Kühe'})</a>` : ''}
     <div class="chips">${Object.entries(RANGE_LABEL).map(([k, l]) => `<button class="chip ${termRange === k ? 'on' : ''}" data-range="${k}">${l}</button>`).join('')}</div>
     ${overdue.length ? `<h3 class="sec warn-text">Überfällig / noch offen (${overdue.length})</h3><div class="list">${overdue.map(t => terminRowHtml(t, today)).join('')}</div>` : ''}
     ${Object.keys(groups).length ? Object.entries(groups).map(([d, l]) => `<h3 class="sec">${dayHead(d)}</h3><div class="list">${l.map(t => terminRowHtml(t, today)).join('')}</div>`).join('')
@@ -1675,6 +1678,60 @@ async function termPdf(overdue, list) {
   const file = new File([blob], `Termine-${today}.pdf`, { type: 'application/pdf' });
   const r = await shareOrDownload(file, 'Terminvorschau');
   if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
+}
+
+// ---------- Sammel-TU: nach dem Tierarztbesuch mehrere Kühe auf einmal ----------
+// Fällig: belegt, noch keine TU, Belegung mindestens 30 Tage her
+function tuDueCows(today = todayIso()) {
+  return cowsActive().map(c => ({ c, st: stateOf(c) }))
+    .filter(x => x.st.status === 'belegt' && daysBetween(x.st.lastBel.date, today) >= TU_MIN_TAGE)
+    .sort((x, y) => x.st.lastBel.date.localeCompare(y.st.lastBel.date));
+}
+
+function viewSammelTu() {
+  setTitle('TU eintragen');
+  const list = tuDueCows();
+  const choice = {};
+  main().innerHTML = `
+    <a class="back" href="#/termine">‹ Termine</a>
+    ${list.length ? `<div class="card form">
+      <label>Datum der Untersuchung<input type="date" id="tu-date" value="${todayIso()}"></label>
+      <p class="muted small">Bei jeder untersuchten Kuh „trächtig“ oder „leer“ antippen. Kühe ohne Auswahl bleiben offen.</p></div>
+    <div class="list">${list.map(({ c, st }) => `<div class="card tu-row">
+      <div><b>${esc(c.name || '')}</b> ${omHtml(c.om)}</div>
+      <small class="muted">belegt ${fmtDate(st.lastBel.date)} (Tag ${daysBetween(st.lastBel.date, todayIso())})${st.expectedCalving ? ' · Soll-Kalbung ' + fmtDate(st.expectedCalving) : ''}</small>
+      <div class="seg seg-text" data-cow="${esc(c.id)}">
+        <button type="button" data-v="positiv">trächtig</button>
+        <button type="button" data-v="negativ">leer</button>
+        <button type="button" data-v="" class="on">–</button></div></div>`).join('')}</div>
+    <div class="btn-row sticky"><a class="btn" href="#/termine">Abbrechen</a><button class="btn btn-primary" id="tu-save">Speichern</button></div>`
+    : '<p class="muted">Gerade ist bei keiner Kuh eine TU fällig. Fällig ist sie ab Tag 30 nach der Belegung.</p>'}`;
+  $$('.tu-row .seg').forEach(seg => $$('button', seg).forEach(b => b.addEventListener('click', () => {
+    $$('button', seg).forEach(x => x.classList.toggle('on', x === b));
+    choice[seg.dataset.cow] = b.dataset.v;
+  })));
+  if (!$('#tu-save')) return;
+  $('#tu-save').addEventListener('click', async () => {
+    const date = $('#tu-date').value || todayIso();
+    const picked = list.filter(({ c }) => choice[c.id]);
+    if (!picked.length) { toast('Bitte bei mindestens einer Kuh „trächtig“ oder „leer“ antippen.'); return; }
+    const tooEarly = picked.filter(({ st }) => daysBetween(st.lastBel.date, date) < TU_MIN_TAGE);
+    if (tooEarly.length) {
+      toast(`Zu früh für eine TU (unter ${TU_MIN_TAGE} Tagen nach Belegung): ${tooEarly.map(({ c }) => c.name || shortOm(c.om)).join(', ')}`);
+      return;
+    }
+    const now = Date.now();
+    for (const { c } of picked) {
+      const ev = { id: db.newId(), animalId: c.id, type: 'tu', date, result: choice[c.id], note: '', created: now, updated: now };
+      await db.put('events', ev);
+      await db.journal('ereignis', 'events', ev.id, c.id, eventTitle(ev));
+    }
+    await reload();
+    requestPersist();
+    const pos = picked.filter(({ c }) => choice[c.id] === 'positiv').length;
+    toast(`TU gespeichert: ${pos} trächtig, ${picked.length - pos} leer`);
+    location.hash = '#/termine';
+  });
 }
 
 // ---------- Kalbeliste und Fruchtbarkeit ----------
