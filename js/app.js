@@ -464,7 +464,9 @@ async function viewTier(id) {
     <div class="card">
       ${a.status === 'archiv' ? '<button class="btn btn-block" id="unarchive">Zurück in den Bestand</button>'
         : '<button class="btn btn-block" id="abgang">Abgang eintragen (ins Archiv)</button>'}
-      <button class="btn btn-block btn-danger-outline" id="delete">Tier ganz löschen</button>
+      <details class="more"><summary>… Weitere Aktionen</summary>
+        <button class="btn btn-block btn-danger-outline" id="delete">Tier ganz löschen (nur bei Fehleingabe)</button>
+      </details>
       <p class="muted small">Erfasst am ${fmtDateTime(a.created || Date.now())}, zuletzt geändert am ${fmtDateTime(a.updated || Date.now())}.</p>
     </div>`;
 
@@ -931,7 +933,7 @@ function buildImportState(parsed) {
     }
     known.push({ row: r, ex, fill, diff, fix, reactivate: false });
   }
-  const missing = active().filter(a => !csvOms.has(a.om)).map(a => ({ a, archive: false, art: 'Schlachtung', datum: todayIso() }));
+  const missing = active().filter(a => !csvOms.has(a.om)).map(a => ({ a, archive: true, art: a.role === 'kalb' ? 'Schlachtung' : '', datum: '', notiz: '' }));
   return { parsed, neu, known, missing };
 }
 
@@ -1016,32 +1018,34 @@ function drawImportPreview() {
   }).join('');
   const missHtml = st.missing.map((m, i) => `<div class="imp">
     <div><b>${esc(m.a.name || '(ohne Name)')}</b> ${omHtml(m.a.om)}</div>
-    <label class="check"><input type="checkbox" data-miss="${i}" ${m.archive ? 'checked' : ''}> Abgegangen – ins Archiv</label>
     <div class="miss-fields" ${m.archive ? '' : 'hidden'}>
-      <label class="inline">Art <select data-missart="${i}">${ABGANG_ARTEN.map(x => opt(x, x, m.art)).join('')}</select></label>
-      <label class="inline">Datum <input type="date" data-missdate="${i}" value="${esc(m.datum)}"></label></div>
+      <label class="inline">Art <select data-missart="${i}">${opt('', '– bitte wählen –', m.art)}${ABGANG_ARTEN.map(x => opt(x, x, m.art)).join('')}</select></label>
+      <label class="inline">Datum <input type="date" data-missdate="${i}" value="${esc(m.datum)}"></label>
+      <label class="inline">Notiz <input data-missnote="${i}" value="${esc(m.notiz)}" placeholder="optional"></label></div>
+    <label class="check"><input type="checkbox" data-keep="${i}" ${m.archive ? '' : 'checked'}> Nicht abgegangen, im Bestand lassen</label>
   </div>`).join('');
   const unchanged = st.known.length - changed.length;
 
   main().innerHTML = `
     <div class="card">
       <p><b>${esc(st.fileName || 'AMA-Datei')}</b>: ${st.parsed.rows.length} Tiere gelesen.</p>
-      <p>${st.neu.length} neu · ${changed.length} mit Änderungen · ${unchanged} unverändert · ${st.missing.length} nicht mehr in der AMA-Liste</p>
+      <p>${st.neu.length} neu · ${changed.length} mit Änderungen · ${unchanged} unverändert · ${st.missing.length} Abgänge</p>
       ${st.parsed.problems.length ? `<p class="warn-text">${st.parsed.problems.map(esc).join('<br>')}</p>` : ''}
     </div>
     ${st.neu.length ? `<h2>Neue Tiere (${st.neu.length})</h2><p class="muted small">Die Rolle ist nach dem Alter vorgeschlagen (unter einem Jahr = Kalb) und lässt sich ändern.</p>${newHtml}` : ''}
     ${changed.length ? `<h2>Bekannte Tiere mit Änderungen (${changed.length})</h2>${knownHtml}` : ''}
-    ${st.missing.length ? `<h2>Nicht mehr in der AMA-Liste (${st.missing.length})</h2><p class="muted small">Nur angehakte Tiere wandern ins Archiv.</p>${missHtml}` : ''}
+    ${st.missing.length ? `<h2>Abgänge laut AMA (${st.missing.length})</h2><p class="muted small">Diese Tiere fehlen in der AMA-Liste. Bitte Art und Datum des Abgangs angeben, sie wandern dann ins Archiv.</p>${missHtml}` : ''}
     <div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply">Übernehmen</button></div>`;
 
   $$('[data-role]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.role].role = s.value; drawImportPreview(); }));
   $$('[data-amme]').forEach(s => s.addEventListener('change', () => { st.neu[s.dataset.amme].ammeId = s.value; }));
   $$('[data-diff]').forEach(c => c.addEventListener('change', () => { const [i, j] = c.dataset.diff.split(':'); st.known[i].diff[j].take = c.checked; }));
   $$('[data-react]').forEach(c => c.addEventListener('change', () => { st.known[c.dataset.react].reactivate = c.checked; }));
-  $$('[data-miss]').forEach(c => c.addEventListener('change', () => {
-    st.missing[c.dataset.miss].archive = c.checked;
-    c.closest('.imp').querySelector('.miss-fields').hidden = !c.checked;
+  $$('[data-keep]').forEach(c => c.addEventListener('change', () => {
+    st.missing[c.dataset.keep].archive = !c.checked;
+    c.closest('.imp').querySelector('.miss-fields').hidden = c.checked;
   }));
+  $$('[data-missnote]').forEach(s => s.addEventListener('input', () => { st.missing[s.dataset.missnote].notiz = s.value; }));
   $$('[data-missart]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missart].art = s.value; }));
   $$('[data-missdate]').forEach(s => s.addEventListener('change', () => { st.missing[s.dataset.missdate].datum = s.value; }));
   $('#cancel').addEventListener('click', () => { importState = null; location.hash = '#/mehr'; });
@@ -1050,6 +1054,11 @@ function drawImportPreview() {
 
 async function applyImport() {
   const st = importState;
+  const open = st.missing.filter(m => m.archive && (!m.art || !m.datum));
+  if (open.length) {
+    toast(`Bitte Art und Datum des Abgangs eintragen (${open.map(m => m.a.name || shortOm(m.a.om)).join(', ')})`);
+    return;
+  }
   const now = Date.now();
   const cows = cowsForImport(st);
   const cowByOm = Object.fromEntries(cows.map(c => [c.om, c]));
@@ -1078,7 +1087,7 @@ async function applyImport() {
   }
   let archived = 0;
   for (const m of st.missing.filter(x => x.archive)) {
-    out.push({ ...m.a, status: 'archiv', abgang: { datum: m.datum, art: m.art, notiz: 'laut AMA-Abgleich nicht mehr im Bestand' }, updated: now });
+    out.push({ ...m.a, status: 'archiv', abgang: { datum: m.datum, art: m.art, notiz: m.notiz.trim(), quelle: 'AMA-Abgleich' }, updated: now });
     archived++;
   }
   await db.putMany('animals', out);

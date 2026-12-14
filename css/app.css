@@ -176,3 +176,4 @@ a { color: var(--green); }
 .check-line { flex-direction: row !important; align-items: center; gap: 10px !important; color: var(--text) !important; }
 .check-line input { width: 24px; height: 24px; min-height: 0; flex: none; }
 #cow-fields { display: flex; flex-direction: column; gap: 10px; }
+.more summary { color: var(--muted); padding: 10px 0; cursor: pointer; font-weight: 600; }
