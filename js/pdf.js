@@ -1,5 +1,5 @@
 // Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
-import { fmtDate, ageText, todayIso, sexText } from './util.js';
+import { fmtDate, ageText, todayIso, sexText, shortOm } from './util.js';
 
 export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
   const { jsPDF } = window.jspdf;
@@ -18,16 +18,16 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
   doc.text('Kühe', 14, y + 4);
   doc.autoTable({
     startY: y + 6,
-    head: [['Ohrmarke', 'Name', 'Rasse', 'Geburt', 'Alter', 'Zitzen', 'Kalb']],
+    head: [['Nr.', 'Name', 'Rasse', 'Geburt', 'Alter', 'Zitzen', 'Kalb', 'Ohrmarke']],
     body: cows.map(c => {
       const k = currentCalf(c);
-      return [c.om, c.name || '', c.breed || '', fmtDate(c.birth), ageText(c.birth, today),
+      return [shortOm(c.om), c.name || '', c.breed || '', fmtDate(c.birth), ageText(c.birth, today),
         c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
-        k ? `${k.name || k.om}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–'];
+        k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : '–', c.om];
     }),
     headStyles: head,
     styles: { fontSize: 9, cellPadding: 1.6 },
-    columnStyles: { 0: { fontStyle: 'bold' }, 5: { halign: 'center' } }
+    columnStyles: { 0: { fontStyle: 'bold' }, 5: { halign: 'center' }, 7: { textColor: 110, fontSize: 8 } }
   });
 
   y = doc.lastAutoTable.finalY + 8;
@@ -35,16 +35,16 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
   doc.text('Kälber', 14, y);
   doc.autoTable({
     startY: y + 2,
-    head: [['Ohrmarke', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter', 'leiblich/Amme']],
+    head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Mutter', 'leiblich/Amme', 'Ohrmarke']],
     body: calves.map(k => {
       const m = k.damId ? byId[k.damId] : null;
-      return [k.om, k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
-        m ? (m.name || m.om) : (k.motherOm || '–'),
-        k.damType === 'amme' ? 'Amme' : (m ? 'leiblich' : '')];
+      return [shortOm(k.om), k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
+        m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–'),
+        k.damType === 'amme' ? 'Amme' : (m ? 'leiblich' : ''), k.om];
     }),
     headStyles: head,
     styles: { fontSize: 9, cellPadding: 1.6 },
-    columnStyles: { 0: { fontStyle: 'bold' } }
+    columnStyles: { 0: { fontStyle: 'bold' }, 7: { textColor: 110, fontSize: 8 } }
   });
 
   if (others.length) {
@@ -53,8 +53,8 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf }) {
     doc.text('Weitere Tiere', 14, y);
     doc.autoTable({
       startY: y + 2,
-      head: [['Ohrmarke', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Rasse']],
-      body: others.map(a => [a.om, a.name || '', sexText(a.sex), fmtDate(a.birth), ageText(a.birth, today), a.breed || '']),
+      head: [['Nr.', 'Name', 'Geschl.', 'Geburt', 'Alter', 'Rasse', 'Ohrmarke']],
+      body: others.map(a => [shortOm(a.om), a.name || '', sexText(a.sex), fmtDate(a.birth), ageText(a.birth, today), a.breed || '', a.om]),
       headStyles: head,
       styles: { fontSize: 9, cellPadding: 1.6 }
     });

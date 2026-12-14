@@ -73,6 +73,7 @@ a { color: var(--green); }
 .row-go { color: var(--muted); font-size: 24px; flex: none; }
 .om { font-family: ui-monospace, "Roboto Mono", monospace; font-size: 14px; color: var(--muted); white-space: nowrap; }
 .om b { color: var(--text); font-size: 16px; }
+.om-full { font-family: ui-monospace, "Roboto Mono", monospace; }
 
 .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; vertical-align: middle; }
 .b-ok { background: #e1f0e3; color: var(--ok); }
