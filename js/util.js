@@ -65,10 +65,10 @@ export function omParts(om) {
   return { head: om.slice(0, om.length - tail.length), tail };
 }
 
-// Kurznummer: Ohrmarke ohne die ersten 2 und die letzten 3 Stellen (AT289277228 -> 289277)
+// Kurznummer: Ohrmarke ohne „AT“, die ersten 2 Ziffern und die letzten 3 Ziffern (AT289277228 -> 9277)
 export function shortOm(om) {
   om = om || '';
-  return om.length > 6 ? om.slice(2, -3) : om;
+  return om.length > 8 ? om.slice(4, -3) : om;
 }
 
 export function normOm(s) {
