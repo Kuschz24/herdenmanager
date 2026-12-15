@@ -1,7 +1,7 @@
 // Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
 import { fmtDate, ageText, todayIso, sexText, shortOm } from './util.js';
 
-export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, isTrocken, wartezeit, nextTermin, schlachtVorschlag }) {
+export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, isTrocken, wartezeit, nextTermin, schlachtVorschlag, isKastriert, zitzenText }) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const today = todayIso();
@@ -25,7 +25,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
       const tr = (st.status === 'traechtig' ? 'ja' : st.status === 'belegt' ? 'belegt' : 'nein') + (c.keineBelegung ? ', nicht mehr belegen' : '');
       const wz = wartezeit(c.id);
       return [shortOm(c.om), c.name || '', ageText(c.birth, today),
-        c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen),
+        zitzenText ? zitzenText(c) : (c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen)),
         k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : (isTrocken(c) ? 'trocken' : '–'),
         tr, st.expectedCalving ? sollCell(st) : '',
         (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)}  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
@@ -44,7 +44,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
     body: calves.map(k => {
       const m = k.damId ? byId[k.damId] : null;
       const wz = wartezeit(k.id);
-      return [shortOm(k.om), k.name || '', sexText(k.sex), fmtDate(k.birth), ageText(k.birth, today),
+      return [shortOm(k.om), k.name || '', sexText(k.sex) + (isKastriert && isKastriert(k) ? ', kastriert' : ''), fmtDate(k.birth), ageText(k.birth, today),
         (m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–')) + (k.damType === 'amme' ? ' (Amme)' : ''),
         k.schlachtDatum ? fmtDate(k.schlachtDatum) : (schlachtVorschlag ? schlachtVorschlag(k) : ''),
         (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(k.id)];

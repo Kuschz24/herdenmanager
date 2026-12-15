@@ -213,3 +213,8 @@ h3.sec { margin: 16px 4px 6px; }
 .nochange { border: 2px solid #2e7d32; background: #e8f5e9; }
 .nochange b { font-size: 1.1rem; color: #2e7d32; }
 .nochange p { margin: .3rem 0 0; }
+
+/* Zitzen wie das Euter: vorne VL VR, hinten HL HR */
+.udder { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 280px; margin: 8px auto; }
+.udder button { min-height: 56px; border-radius: 14px; border: 2px solid var(--green); background: #e1f0e3; color: var(--text); font: inherit; font-weight: 700; font-size: 17px; }
+.udder button.lost { background: #fde2e0; border-color: var(--red); color: var(--red); }
