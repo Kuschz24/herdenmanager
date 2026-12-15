@@ -41,8 +41,16 @@ export function num(s) {
   return Number(t);
 }
 
-const isOm = s => /^[A-Z]{2}\s?\d[\d\s]{7,13}$/.test(s);
-const normOm = s => s.toUpperCase().replace(/\s+/g, '');
+const OM_RE = /\b([A-Z]{2})[\s\u00a0]?(\d(?:[\s\u00a0]?\d){7,13})\b/;
+const normOm = s => s.toUpperCase().replace(/[\s\u00a0]+/g, '');
+// Ohrmarke in einer Zeile finden, auch wenn sie mit anderem Text in einem Stück steht
+function findOm(l) {
+  for (const it of l.items) {
+    const m = it.str.toUpperCase().match(OM_RE);
+    if (m) return { it, om: normOm(m[0]), prefix: it.str.slice(0, m.index).trim() };
+  }
+  return null;
+}
 
 // Zeilen: Einträge mit (fast) gleicher Höhe, von oben nach unten, links nach rechts
 function lines(items) {
@@ -98,10 +106,11 @@ export function parseAbrechnung(items) {
   for (let i = hi + 1; i < ls.length; i++) {
     const l = ls[i];
     if (/Bruttopreisinformation/i.test(l.text)) { brutto = i; break; }
-    const omIt = l.items.find(it => isOm(it.str));
-    if (!omIt) continue;
-    const t = { om: normOm(omIt.str) };
-    const katParts = [];
+    const found = findOm(l);
+    if (!found) continue;
+    const omIt = found.it;
+    const t = { om: found.om };
+    const katParts = found.prefix ? [found.prefix.replace(/^\d+\s+/, '')] : [];
     for (const it of l.items) {
       if (it === omIt) continue;
       // Kategorie: Text zwischen SNR und Ohrmarke
@@ -147,9 +156,10 @@ export function parseAbrechnung(items) {
   if (brutto >= 0) {
     for (let i = brutto + 1; i < ls.length; i++) {
       const l = ls[i];
-      const omIt = l.items.find(it => isOm(it.str));
-      if (!omIt) continue;
-      const om = normOm(omIt.str);
+      const found = findOm(l);
+      if (!found) continue;
+      const omIt = found.it;
+      const om = found.om;
       const nums = l.items.filter(it => it.x > omIt.x).map(it => num(it.str)).filter(n => n !== null);
       const t = res.tiere.find(x => x.om === om);
       if (t && nums.length >= 2) {
