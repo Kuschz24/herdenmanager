@@ -11,7 +11,7 @@ import { planCalf, datumWarnungen, mehrereKaelber, sammelVorschlaege, wochentagN
 import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 
-export const APP_VERSION = '3.0.1';
+export const APP_VERSION = '3.0.2';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -2454,18 +2454,20 @@ function viewAbrechnung() {
   const choices = animals.filter(a => !(a.role === 'kuh' && a.status !== 'archiv'))
     .sort((x, y) => (x.role === 'kalb' ? 0 : 1) - (y.role === 'kalb' ? 0 : 1) || (x.name || x.om).localeCompare(y.name || y.om, 'de'));
   const rows = res.tiere.map((t, i) => {
-    const a = st.match[i] ? byId[st.match[i]] : null;
+    const neu = st.match[i] === 'neu';
+    const a = st.match[i] && !neu ? byId[st.match[i]] : null;
     const dup = a && a.abgang && a.abgang.schlacht && a.abgang.schlacht.nummer && a.abgang.schlacht.nummer === res.nummer;
     return `<div class="imp">
-      <label class="check"><input type="checkbox" data-i="${i}" ${a && st.sel[i] ? 'checked' : ''} ${a ? '' : 'disabled'}>
+      <label class="check"><input type="checkbox" data-i="${i}" ${(a || neu) && st.sel[i] ? 'checked' : ''} ${a || neu ? '' : 'disabled'}>
       <span>Abrechnung: ${omHtml(t.om)} <span class="muted small">${esc(t.om)}</span>
       <small>${esc(t.kategorie)}${t.geb ? ' · geb. ' + fmtDate(t.geb) : ''}</small>
       <small>${schlachtKurz(t)}</small></span></label>
-      <label class="inline">Tier<select data-m="${i}"><option value="">– Tier wählen –</option>${choices.map(c => `<option value="${esc(c.id)}" ${a && a.id === c.id ? 'selected' : ''}>${esc(animalLabel(c))}${c.status === 'archiv' ? ' (Archiv)' : ''}${c.birth ? ' · geb. ' + fmtDate(c.birth) : ''}</option>`).join('')}</select></label>
+      <label class="inline">Tier<select data-m="${i}"><option value="">– Tier wählen –</option><option value="neu" ${st.match[i] === 'neu' ? 'selected' : ''}>➕ Neu im Archiv anlegen (${esc(shortOm(t.om))})</option>${choices.map(c => `<option value="${esc(c.id)}" ${a && a.id === c.id ? 'selected' : ''}>${esc(animalLabel(c))}${c.status === 'archiv' ? ' (Archiv)' : ''}${c.birth ? ' · geb. ' + fmtDate(c.birth) : ''}</option>`).join('')}</select></label>
       ${a && a.om !== t.om ? `<small class="warn-text">Ohrmarke weicht ab: in der App ${esc(a.om)}. Bitte prüfen.</small>` : ''}
       ${a && a.status === 'archiv' ? `<small class="warn-text">Steht schon im Archiv (${esc(a.abgang ? a.abgang.art : '')}) – die Daten werden ergänzt.</small>` : ''}
       ${dup ? '<small class="warn-text">Diese Gutschrift ist bei dem Tier schon eingetragen.</small>' : ''}
-      ${a ? '' : '<small class="warn-text">Diese Ohrmarke wurde in der App nicht gefunden. Bitte das Tier oben auswählen.</small>'}</div>`;
+      ${neu ? `<small>Wird als ${{ M: 'männliches ', W: 'weibliches ' }[sexAusKategorie(t.kategorie)] || ''}Kalb mit Ohrmarke ${esc(t.om)}${t.geb ? ', geb. ' + fmtDate(t.geb) : ''} direkt im Archiv angelegt. Name, Mutter/Amme danach in der Karteikarte ergänzen.</small>` : ''}
+      ${a || neu ? '' : '<small class="warn-text">Diese Ohrmarke wurde in der App nicht gefunden. Bitte das Tier auswählen oder „Neu im Archiv anlegen“.</small>'}</div>`;
   }).join('');
   main().innerHTML = `
     <a class="back" href="#/archiv">‹ Archiv</a>
@@ -2504,8 +2506,14 @@ async function saveAbrechnung() {
   let n = 0;
   for (let i = 0; i < res.tiere.length; i++) {
     const t = res.tiere[i];
-    const a = match[i] ? byId[match[i]] : null;
-    if (!a || !sel[i]) continue;
+    if (!sel[i] || !match[i]) continue;
+    let a = match[i] === 'neu' ? null : byId[match[i]];
+    if (match[i] === 'neu') {
+      // Tier fehlt in der App: aus der Abrechnung neu anlegen (Abrechnung kommt oft erst Wochen nach dem Abgang)
+      a = { id: db.newId(), om: t.om, name: '', role: 'kalb', sex: sexAusKategorie(t.kategorie), birth: t.geb || '', status: 'archiv',
+        source: 'abrechnung', breed: '', created: Date.now() };
+    }
+    if (!a) continue;
     const old = a.abgang || {};
     a.status = 'archiv';
     a.abgang = { ...old, datum: old.art === 'Schlachtung' && old.datum ? old.datum : datum, art: 'Schlachtung', notiz: old.notiz || '',
@@ -2523,6 +2531,14 @@ async function saveAbrechnung() {
   abrState = null;
   toast(n ? `${n} ${n === 1 ? 'Tier' : 'Tiere'} mit Schlachtdaten im Archiv` : 'Nichts übernommen');
   location.hash = '#/archiv';
+}
+
+// Geschlecht aus der Kategorie der Abrechnung: letzter Buchstabe O = Ochse, S/ST = Stier, K = Kalbin
+function sexAusKategorie(k) {
+  const last = String(k || '').trim().split(/\s+/).pop().toUpperCase();
+  if (['O', 'S', 'ST', 'M'].includes(last)) return 'M';
+  if (['K', 'KA', 'W', 'KU'].includes(last)) return 'W';
+  return '';
 }
 
 // Ohrmarke suchen: genau, sonst nur nach den Ziffern (Leerzeichen, Ländercode, Schreibweise egal)
