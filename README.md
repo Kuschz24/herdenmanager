@@ -21,7 +21,7 @@ Offline-App fürs Handy (Android) für die Mutterkuhhaltung: Tierkartei, AMA-Imp
 - Fruchtbarkeit je Kuh: Stand (nicht belegt, belegt, trächtig, leer), erwartete Kalbung, Zieltag Belegung, nächste Brunst, Zwischenkalbezeit, Belegungen je Trächtigkeit
 - Termine: automatisch aus den Ereignissen, Reiter „Termine“ (heute, morgen, 7 und 30 Tage) mit PDF, Hinweis auf der Startseite
 - Listen importieren: AMA-Tierliste und RDV-Liste einzeln oder zusammen, gemeinsame Vorschau; Sammel-TU nach dem Tierarztbesuch
-- Nachtrag-Datei (erste Zeile „Herdenmanager-Nachtrag“, dann `Ohrmarke;Name;Art;Datum;Wert;Notiz`): Arten TU (positiv/negativ), Belegung (Wert „geschätzt“ möglich), Kalbung, Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin, Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel). Fügt nur hinzu, Vorschau mit Abwahl.
+- Nachtrag-Datei (erste Zeile „Herdenmanager-Nachtrag“, dann `Ohrmarke;Name;Art;Datum;Wert;Notiz`): Arten TU (positiv/negativ), Belegung (Wert „geschätzt“ möglich), Kalbung, Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin, Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel), Tier (neues Tier, Datum = Geburt, Wert z. B. `Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=TT.MM.JJJJ`), Abgang (Wert = Abgangsart; Tier kommt ins Archiv). Fügt nur hinzu, Vorschau mit Abwahl.
 - Liste ohne Neues: deutlicher Hinweis „Keine Änderungen“, nur Knopf „Zurück“
 - Kalbeliste mit PDF, Wartezeit-Sperre beim Tier, Tierliste-PDF mit trächtig und erwarteter Kalbung
 - Alle Abstände unter Mehr → Einstellungen, Brunstintervall und Trächtigkeitsdauer auch je Kuh

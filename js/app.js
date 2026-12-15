@@ -7,7 +7,7 @@ import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 
-export const APP_VERSION = '2.3.0';
+export const APP_VERSION = '2.3.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1331,19 +1331,67 @@ function noChangeHtml(name) {
 // ---------- Nachtrag-Datei: einzelne Angaben je Tier ----------
 // nachState = { parsed, fileName, off: Set der abgewählten Zeilennummern }
 const NACH_LABEL = { tu: 'TU', belegung: 'Belegung', kalbung: 'Kalbung', brunst: 'Brunst', kastration: 'Kastration',
-  schlachttermin: 'Schlachttermin', behandlung: 'Behandlung' };
+  schlachttermin: 'Schlachttermin', behandlung: 'Behandlung', tier: 'Neues Tier', abgang: 'Abgang' };
+
+// „Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=29.03.2026“ → Objekt mit kleinen Schlüsseln
+function nachKv(wert) {
+  const o = {};
+  String(wert || '').split(/[,|]/).forEach(p => {
+    const m = p.match(/^\s*([^=:]+)\s*[=:]\s*(.*?)\s*$/);
+    if (m) o[m[1].toLowerCase().replace(/[^a-zäöü]/g, '')] = m[2];
+  });
+  return o;
+}
 
 function nachItems() {
   const st = nachState;
   const byOm = Object.fromEntries(animals.map(a => [a.om, a]));
   const items = [];
   const skipped = [...st.parsed.problems];
-  for (const r of st.parsed.rows) {
+  st.newIds = st.newIds || {};
+  // zuerst neue Tiere, damit die übrigen Zeilen sie finden
+  const rows = [...st.parsed.rows.filter(r => r.art === 'tier'), ...st.parsed.rows.filter(r => r.art !== 'tier')];
+  const offNew = new Set();
+  for (const r of rows) {
+    if (r.art === 'tier') {
+      const ex = byOm[r.om];
+      const kv = nachKv(r.wert);
+      const roleRaw = (kv.rolle || 'kalb').toLowerCase();
+      const role = roleRaw.startsWith('kuh') ? 'kuh' : roleRaw.startsWith('kalb') ? 'kalb' : 'sonstige';
+      const sexRaw = (kv.geschlecht || '').toUpperCase();
+      const amme = kv.amme ? byOm[normOm(kv.amme)] : null;
+      const mutter = kv.mutter ? byOm[normOm(kv.mutter)] : null;
+      const zug = parseDate(kv.zugang || '');
+      const a = ex || { id: st.newIds[r.om] || (st.newIds[r.om] = db.newId()), om: r.om, name: r.name, birth: r.date, role,
+        sex: sexRaw.startsWith('M') ? 'M' : sexRaw.startsWith('W') ? 'W' : '', breed: kv.rasse || '',
+        origin: zug ? 'zukauf' : 'nachzucht', zugang: zug, status: 'aktiv', source: 'nachtrag', virtual: true };
+      if (!ex && role === 'kalb') {
+        if (amme) { a.damType = 'amme'; a.damId = amme.id; a.ammeZukaufDatum = zug; }
+        else if (mutter) { a.damType = 'leiblich'; a.damId = mutter.id; a.motherOm = mutter.om; }
+      }
+      const it = { r, a, take: !st.off.has(r.line), same: !!ex, isNew: !ex, warn: '',
+        text: `Neues Tier: ${ROLLEN[role]}${a.sex ? ' ' + (a.sex === 'M' ? '♂' : '♀') : ''}, geb. ${fmtDate(r.date)}${a.breed ? ', ' + a.breed : ''}${amme ? `, Ammenkalb bei ${amme.name || shortOm(amme.om)}` : ''}${mutter ? `, Mutter ${mutter.name || shortOm(mutter.om)}` : ''}${zug ? `, Zugang ${fmtDate(zug)}` : ''}` };
+      if (kv.amme && !amme) it.warn = 'Amme nicht in der App gefunden – bitte später zuordnen.';
+      if (!ex) byOm[r.om] = a;
+      if (!ex && !it.take) offNew.add(a.id);
+      items.push(it);
+      continue;
+    }
     const a = byOm[r.om];
     if (!a) { skipped.push(`${r.name || shortOm(r.om)}: ${NACH_LABEL[r.art]} – Tier nicht in der App`); continue; }
     const evs = events.filter(e => e.animalId === a.id);
     const it = { r, a, take: !st.off.has(r.line), same: false, text: '', warn: '' };
     const note = r.note || '';
+    if (offNew.has(a.id)) { it.blocked = true; it.text = NACH_LABEL[r.art]; it.warn = 'Das Tier wird nicht angelegt.'; items.push(it); continue; }
+    if (r.art === 'abgang') {
+      const art = ABGANG_ARTEN.find(x => x.toLowerCase().startsWith((r.wert || 'Sonstiges').toLowerCase().slice(0, 5))) || 'Sonstiges';
+      it.text = `Abgang ${fmtDate(r.date)}: ${art}${note ? ' · ' + note : ''} – kommt ins Archiv`;
+      it.same = a.status === 'archiv';
+      it.flag = 'abgang';
+      it.abgang = { datum: r.date, art, notiz: note, quelle: 'Nachtrag' };
+      items.push(it);
+      continue;
+    }
     if (r.art === 'tu') {
       const result = /neg/i.test(r.wert) ? 'negativ' : 'positiv';
       it.text = `TU ${result} am ${fmtDate(r.date)}`;
@@ -1395,6 +1443,7 @@ function nachItems() {
       it.ev = { type: 'behandlung', date: r.date, art: 'Medikament', mittel: note, wartezeit: wz, note: '' };
     }
     if (it.warn && /wird nicht übernommen/.test(it.warn)) it.blocked = true;
+    if (a.virtual && it.flag === 'schlacht' && it.warn) it.warn = '';
     items.push(it);
   }
   return { items, skipped };
@@ -1437,13 +1486,21 @@ async function applyNachtrag() {
   const anOut = {};
   let n = 0;
   // Reihenfolge nach Datum, damit z. B. Belegung vor TU steht
-  for (const i of items.filter(x => !x.same && !x.blocked && x.take).sort((x, y) => (x.r.date || '').localeCompare(y.r.date || ''))) {
+  for (const i of items.filter(x => !x.same && !x.blocked && x.take).sort((x, y) => (y.isNew ? 1 : 0) - (x.isNew ? 1 : 0) || (x.r.date || '').localeCompare(y.r.date || ''))) {
+    if (i.isNew) {
+      const { virtual, ...a } = i.a;
+      anOut[a.id] = { ...a, created: now, updated: now };
+      n++;
+      continue;
+    }
     if (i.update) evOut.push({ ...i.update, updated: now });
     else if (i.ev) evOut.push({ ...i.ev, id: db.newId(), animalId: i.a.id, created: now, updated: now });
     if (i.flag) {
       const a = anOut[i.a.id] || { ...i.a };
       if (i.flag === 'keineKastration') a.keineKastration = true;
       if (i.flag === 'schlacht') { a.schlachtDatum = i.r.date; if (i.r.note) a.schlachtNotiz = i.r.note; }
+      if (i.flag === 'abgang') { a.status = 'archiv'; a.abgang = i.abgang; }
+      delete a.virtual;
       a.updated = now;
       anOut[i.a.id] = a;
     }
