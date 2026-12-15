@@ -164,7 +164,7 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
       const um = st.status === 'belegt';
       push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
         title: um ? 'Auf Nachstieren achten' : 'Brunst beobachten',
-        detail: `Brunst erwartet um ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
+        detail: `Brunst erwartet am ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
     }
     if (st.status === 'belegt') {
       push({ kind: 'tu', date: addDays(st.lastBel.date, Math.max(TU_MIN_TAGE, set.tuTage)), animalId: cow.id, title: 'Trächtigkeitsuntersuchung',
