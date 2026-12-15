@@ -105,9 +105,9 @@ function modal(html, onMount) {
   });
 }
 
-function confirmDlg(text, okLabel = 'Ja', danger = false) {
+function confirmDlg(text, okLabel = 'Ja', danger = false, cancelLabel = 'Abbrechen') {
   return modal(`<p class="dlg-text">${esc(text)}</p>
-    <div class="btn-row"><button class="btn" data-close="">Abbrechen</button>
+    <div class="btn-row"><button class="btn" data-close="">${esc(cancelLabel)}</button>
     <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-close="ok">${esc(okLabel)}</button></div>`)
     .then(v => v === 'ok');
 }
@@ -525,7 +525,7 @@ async function viewTier(id) {
     <h3>Intakte Zitzen: ${zitzenAnzahl(a)} von 4</h3>
     <div class="udder" id="zitzen">${ZITZEN.map(z => `<button class="${zl[z] ? '' : 'lost'}" data-z="${z}">${z} ${zl[z] ? '✓' : '✕'}</button>`).join('')}</div>
     ${zOffen ? `<p class="warn-text small">Bisher ${esc(a.zitzen)} Zitzen erfasst, die Lage fehlt noch: bitte die kaputte${Number(a.zitzen) < 3 ? 'n' : ''} antippen.</p>` : ''}
-    <p class="muted small">Antippen: grün ✓ intakt, rot ✕ kaputt. Links/rechts aus Sicht der Kuh. ${a.zitzenDatum ? 'Zuletzt geändert am ' + fmtDate(a.zitzenDatum) + '.' : ''}</p></div>` : '';
+    <p class="muted small">Antippen und bestätigen: grün ✓ intakt, rot ✕ kaputt. Links/rechts aus Sicht der Kuh. ${a.zitzenDatum ? 'Zuletzt geändert am ' + fmtDate(a.zitzenDatum) + '.' : ''}</p></div>` : '';
 
   main().innerHTML = `
     <a class="back" href="#/${a.status === 'archiv' ? 'archiv' : 'tiere'}">‹ ${a.status === 'archiv' ? 'Archiv' : 'Tiere'}</a>
@@ -574,7 +574,10 @@ async function viewTier(id) {
   if ($('#edit-dam')) $('#edit-dam').addEventListener('click', () => editDam(a));
   $$('#zitzen button').forEach(b => b.addEventListener('click', async () => {
     const lage = { ...zitzenLage(a) };
-    lage[b.dataset.z] = !lage[b.dataset.z];
+    const z = b.dataset.z;
+    const frage = lage[z] ? `Zitze ${z} als kaputt markieren?` : `Zitze ${z} wieder als intakt markieren?`;
+    if (!(await confirmDlg(frage, 'Ja', lage[z], 'Nein'))) return;
+    lage[z] = !lage[z];
     a.zitzenLage = lage;
     a.zitzen = ZITZEN.filter(z => lage[z]).length;
     a.zitzenDatum = todayIso();
