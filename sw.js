@@ -1,9 +1,11 @@
 // Service Worker: hält die App offline verfügbar und nimmt geteilte Dateien entgegen.
-const VERSION = 'hm-2.3.1';
+const VERSION = 'hm-3.0.0';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/util.js', './js/csv.js', './js/pdf.js', './js/backup.js', './js/repro.js',
+  './js/schlacht.js', './js/abrechnung.js', './js/zip.js',
   './vendor/jspdf.umd.min.js', './vendor/jspdf.plugin.autotable.min.js',
+  './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'
 ];
 
@@ -30,7 +32,7 @@ self.addEventListener('fetch', e => {
       if (file) {
         const cache = await caches.open('share-inbox');
         await cache.put('shared-file', new Response(file, {
-          headers: { 'X-File-Name': encodeURIComponent(file.name || 'datei.csv') }
+          headers: { 'X-File-Name': encodeURIComponent(file.name || 'datei.csv'), 'X-File-Type': file.type || '' }
         }));
       }
       return Response.redirect('./?shared=1#/import', 303);

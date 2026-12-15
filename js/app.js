@@ -1,4 +1,5 @@
-// Herdenmanager – Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
+// Herdenmanager – Etappe 3: Schlachtplanung, Schlachtabrechnung, Archiv-Export
+// Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
 // Etappe 2: Fruchtbarkeit (Brunst, Belegung, TU, Kalbung, ZKZ), Behandlungen mit Wartezeit, Kastration, Termine
 import * as db from './db.js';
 import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday } from './util.js';
@@ -6,8 +7,11 @@ import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv, isNachtragCsv, parseNa
 import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
+import { planCalf, datumWarnungen, mehrereKaelber, sammelVorschlaege, wochentagName, addYears } from './schlacht.js';
+import { readAbrechnung, klasse } from './abrechnung.js';
+import { makeZip, toCsv, safeName } from './zip.js';
 
-export const APP_VERSION = '2.3.1';
+export const APP_VERSION = '3.0.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -199,11 +203,13 @@ function route() {
   closeAllModals();
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  const navName = name === 'tier' || name === 'start' ? 'tiere' : name === 'kalbeliste' || name === 'sammeltu' ? 'termine' : name;
+  const navName = name === 'tier' || name === 'start' ? 'tiere' : ['kalbeliste', 'sammeltu', 'schlachtplan'].includes(name) ? 'termine'
+    : ['abrechnung', 'archivexport'].includes(name) ? 'archiv' : name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
-    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu };
+    import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu,
+    schlachtplan: viewSchlachtplan, abrechnung: viewAbrechnung, archivexport: viewArchivExport };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
@@ -323,7 +329,11 @@ function animalRow(a) {
   } else {
     sub.push(ageText(a.birth, ageAt));
   }
-  if (a.status === 'archiv') sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
+  if (a.status === 'archiv') {
+    sub.push(badge(a.abgang ? `${a.abgang.art} ${fmtDate(a.abgang.datum)}` : 'Archiv', 'b-arch'));
+    const kurz = abgangKurz(a);
+    if (kurz) sub.push(esc(kurz));
+  }
   else {
     const wz = wartezeitBis(a.id, events);
     if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
@@ -420,7 +430,9 @@ function viewArchiv() {
         ${filterOn ? '<button class="btn" id="reset">Filter zurücksetzen</button>' : ''}
       </div>
     </details>
+    <div class="btn-row"><a class="btn" href="#/abrechnung">📄 Abrechnung einlesen</a><a class="btn" href="#/archivexport">🗜 Archiv exportieren</a></div>
     <div class="sortbar">${orderButton(f.order, [['neu', 'Neueste Abgänge zuerst'], ['alt', 'Älteste Abgänge zuerst']])}</div>
+    <div id="asum"></div>
     <div class="list" id="alist"></div>
     <p class="muted small">Hier stehen geschlachtete, verkaufte und verendete Tiere mit allen Notizen und Fotos.</p>`;
   const draw = () => {
@@ -433,6 +445,7 @@ function viewArchiv() {
       list = list.filter(a => a.role === 'kalb' && (a.damId === f.kuh || (cow && a.motherOm === cow.om)));
     }
     list.sort((a, b) => f.order === 'alt' ? ad(a).localeCompare(ad(b)) : ad(b).localeCompare(ad(a)));
+    $('#asum').innerHTML = archivKennzahlenHtml(list);
     $('#alist').innerHTML = list.length ? `<p class="muted small">${list.length} ${list.length === 1 ? 'Tier' : 'Tiere'}</p>` + list.map(animalRow).join('')
       : `<p class="muted">${arch.length ? 'Kein Tier passt zu Suche oder Filter.' : 'Das Archiv ist leer.'}</p>`;
   };
@@ -501,7 +514,7 @@ async function viewTier(id) {
       ${a.notiz ? `<p class="pre note-box">${esc(a.notiz)}</p>` : ''}
       <button class="btn btn-block" id="edit">${isLocked(a) ? 'Name, Vater, Notiz ändern' : 'Stammdaten ändern'}</button>
     </div>
-    ${a.status === 'archiv' ? '' : reproHtml(a)}
+    ${a.status === 'archiv' ? abgangCardHtml(a) : reproHtml(a)}
     ${zitzen}
     ${family}
     ${eventsCardHtml(a)}
@@ -558,6 +571,7 @@ async function viewTier(id) {
   });
   $('#delete').addEventListener('click', () => deleteAnimal(a));
   bindRepro(a);
+  bindAbgangCard(a);
 }
 
 // Kuh: geborene Kälber gesamt (vor dem Zugang + bei mir), Zwillingsgeburten
@@ -714,28 +728,133 @@ function editDam(a) {
   });
 }
 
+// Abgang: Schlachtung (mit Abrechnungsdaten), Verkauf zur Weitermast (Händler, Gewicht, Preis Pflicht), Verendung, Sonstiges.
+// Auch zum Ändern der Abgangsdaten eines Tieres im Archiv.
 function editAbgang(a) {
-  modal(`<h2>Abgang: ${esc(a.name || shortOm(a.om))}</h2><form id="gf" class="form">
-    <label>Datum<input type="date" name="datum" value="${todayIso()}" required></label>
-    <label>Art<select name="art">${ABGANG_ARTEN.map(x => `<option>${x}</option>`).join('')}</select></label>
-    <label>Notiz<textarea name="notiz" rows="3"></textarea></label>
-    <p class="muted small">Das Tier wandert mit allen Notizen und Fotos ins Archiv.</p>
-    <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Ins Archiv</button></div>
+  const ab = a.abgang || {};
+  const sl = ab.schlacht || {};
+  const vk = ab.verkauf || {};
+  const isEdit = a.status === 'archiv';
+  const datum = ab.datum || (a.schlachtDatum && a.schlachtDatum <= todayIso() ? a.schlachtDatum : todayIso());
+  const art0 = ab.art || (a.role === 'kalb' && a.damType === 'amme' && !a.schlachtDatum ? 'Schlachtung' : 'Schlachtung');
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+  const nv = v => (v === null || v === undefined || v === '') ? '' : String(v).replace('.', ',');
+  const pending = []; // neue Belege: { kind, name, type, blob }
+  modal(`<h2>${isEdit ? 'Abgangsdaten' : 'Abgang'}: ${esc(a.name || shortOm(a.om))}</h2><form id="gf" class="form">
+    <label>Datum<input type="date" name="datum" value="${esc(datum)}" required></label>
+    <label>Art<select name="art" id="g-art">${ABGANG_ARTEN.map(x => opt(x, x, art0)).join('')}</select></label>
+    <fieldset id="g-schlacht" class="calf-new"><legend>Schlachtdaten (aus der Abrechnung)</legend>
+      <button type="button" class="btn btn-block" id="g-pdf">📄 Abrechnung (PDF) einlesen</button>
+      <label>Kategorie<input name="kategorie" value="${esc(sl.kategorie)}" placeholder="z. B. Tir. Jahrling GTF O"></label>
+      <div class="two"><label>Warmgewicht (kg)<input name="warmG" inputmode="decimal" value="${nv(sl.warmG)}"></label>
+        <label>Kaltgewicht (kg)<input name="kaltG" inputmode="decimal" value="${nv(sl.kaltG)}"></label></div>
+      <div class="two"><label>Handelsklasse<select name="hk">${['', 'E', 'U', 'R', 'O', 'P'].map(x => opt(x, x || '–', sl.hk)).join('')}</select></label>
+        <label>Fettklasse<select name="fk">${['', '1', '2', '3', '4', '5'].map(x => opt(x, x || '–', sl.fk)).join('')}</select></label></div>
+      <div class="two"><label>Preis netto (€/kg)<input name="preisKg" inputmode="decimal" value="${nv(sl.preisKg)}"></label>
+        <label>Wert netto (€)<input name="wert" inputmode="decimal" value="${nv(sl.wert)}"></label></div>
+      <div class="two"><label>Preis brutto (€/kg)<input name="bruttoKg" inputmode="decimal" value="${nv(sl.bruttoKg)}"></label>
+        <label>Wert brutto (€)<input name="bruttoWert" inputmode="decimal" value="${nv(sl.bruttoWert)}"></label></div>
+      <label>Gutschrift-Nr.<input name="nummer" value="${esc(sl.nummer)}"></label>
+      <p class="muted small" id="g-pdf-info"></p>
+    </fieldset>
+    <fieldset id="g-verkauf" class="calf-new"><legend>Verkauf zur Weitermast</legend>
+      <label>Händler *<input name="haendler" value="${esc(vk.haendler)}"></label>
+      <div class="two"><label>Gewicht (kg) *<input name="vGewicht" inputmode="decimal" value="${nv(vk.gewicht)}"></label>
+        <label>Gesamtpreis (€) *<input name="vPreis" inputmode="decimal" value="${nv(vk.preis)}"></label></div>
+    </fieldset>
+    <div id="g-beleg"><p class="muted small">Beleg (optional):</p>
+      <div class="btn-row"><button type="button" class="btn" id="g-foto">📷 Foto</button><button type="button" class="btn" id="g-datei">📄 PDF / Datei</button></div>
+      <p class="small" id="g-beleg-list"></p></div>
+    <label>Notiz<textarea name="notiz" rows="3">${esc(ab.notiz)}</textarea></label>
+    <p class="muted small">${isEdit ? '' : 'Das Tier wandert mit allen Notizen und Fotos ins Archiv.'}</p>
+    <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">${isEdit ? 'Speichern' : 'Ins Archiv'}</button></div>
   </form>`, (wrap, close) => {
-    $('#gf', wrap).addEventListener('submit', async e => {
+    const form = $('#gf', wrap);
+    const sync = () => {
+      const art = $('#g-art', wrap).value;
+      $('#g-schlacht', wrap).style.display = art === 'Schlachtung' ? '' : 'none';
+      $('#g-verkauf', wrap).style.display = art === 'Verkauf zur Weitermast' ? '' : 'none';
+    };
+    $('#g-art', wrap).addEventListener('change', sync);
+    sync();
+    const showPending = () => { $('#g-beleg-list', wrap).textContent = pending.length ? 'Neu angehängt: ' + pending.map(x => x.name).join(', ') : ''; };
+    $('#g-foto', wrap).addEventListener('click', async () => {
+      const f = await pickFile('image/*', 'environment');
+      if (!f) return;
+      const blob = await resizeImage(f, 2000, 0.85);
+      pending.push({ kind: 'beleg', name: `Beleg-${todayIso()}.jpg`, type: 'image/jpeg', blob });
+      showPending();
+    });
+    $('#g-datei', wrap).addEventListener('click', async () => {
+      const f = await pickFile('application/pdf,image/*');
+      if (!f) return;
+      pending.push({ kind: 'beleg', name: f.name, type: f.type || 'application/octet-stream', blob: f });
+      showPending();
+    });
+    $('#g-pdf', wrap).addEventListener('click', async () => {
+      const f = await pickFile('application/pdf,.pdf');
+      if (!f) return;
+      try {
+        toast('Abrechnung wird gelesen …');
+        const res = await readAbrechnung(f);
+        const t = res.tiere.find(x => x.om === a.om) || (res.tiere.length === 1 ? res.tiere[0] : null);
+        if (!t) { toast('Diese Ohrmarke steht nicht in der Abrechnung.'); return; }
+        const set = (n, v) => { const el = form.elements[n]; if (el && v !== null && v !== undefined && v !== '') el.value = typeof v === 'number' ? String(v).replace('.', ',') : v; };
+        set('kategorie', t.kategorie); set('warmG', t.warmG); set('kaltG', t.kaltG); set('hk', t.hk); set('fk', t.fk);
+        set('preisKg', t.preisKg); set('wert', t.wert); set('bruttoKg', t.bruttoKg); set('bruttoWert', t.bruttoWert); set('nummer', res.nummer);
+        if (res.lieferDatum) form.elements.datum.value = res.lieferDatum;
+        form._abr = { res, t };
+        pending.push({ kind: 'abrechnung', name: f.name || `Abrechnung-${res.nummer}.pdf`, type: 'application/pdf', blob: f });
+        showPending();
+        $('#g-pdf-info', wrap).textContent = `Aus Gutschrift ${res.nummer} vom ${fmtDate(res.gutschriftDatum)} übernommen${t.om !== a.om ? ` (Achtung: Ohrmarke in der Abrechnung ${t.om})` : ''}.`;
+      } catch (e) {
+        toast('Die PDF konnte nicht gelesen werden. Bitte die Werte von Hand eintragen.');
+      }
+    });
+    form.addEventListener('submit', async e => {
       e.preventDefault();
-      const f = new FormData(e.target);
+      const f = new FormData(form);
+      const art = f.get('art');
+      const n = k => { const v = String(f.get(k) || '').trim().replace(/\s/g, '').replace(',', '.'); return v === '' ? null : Number(v); };
+      const next = { datum: f.get('datum'), art, notiz: String(f.get('notiz') || '').trim() };
+      if (ab.quelle) next.quelle = ab.quelle;
+      if (art === 'Schlachtung') {
+        next.schlacht = { ...(ab.schlacht || {}), kategorie: String(f.get('kategorie') || '').trim(), warmG: n('warmG'), kaltG: n('kaltG'),
+          hk: f.get('hk'), fk: f.get('fk'), preisKg: n('preisKg'), wert: n('wert'), bruttoKg: n('bruttoKg'), bruttoWert: n('bruttoWert'),
+          nummer: String(f.get('nummer') || '').trim() };
+        if (form._abr) Object.assign(next.schlacht, abrechnungExtra(form._abr.res, form._abr.t));
+      }
+      if (art === 'Verkauf zur Weitermast') {
+        next.verkauf = { haendler: String(f.get('haendler') || '').trim(), gewicht: n('vGewicht'), preis: n('vPreis') };
+        if (!next.verkauf.haendler || !next.verkauf.gewicht || !next.verkauf.preis) { toast('Bitte Händler, Gewicht und Gesamtpreis eintragen.'); return; }
+      }
       a.status = 'archiv';
-      a.abgang = { datum: f.get('datum'), art: f.get('art'), notiz: f.get('notiz').trim() };
+      a.abgang = next;
       a.updated = Date.now();
       await db.put('animals', a);
-      await db.journal('abgang', 'animals', a.id, a.id, `Abgang: ${a.abgang.art}`);
+      for (const p of pending) await saveBeleg(a.id, p, next.datum);
+      await db.journal('abgang', 'animals', a.id, a.id, `Abgang: ${next.art}`);
       await reload();
+      requestPersist();
       close();
-      toast('Ins Archiv verschoben');
+      toast(isEdit ? 'Gespeichert' : 'Ins Archiv verschoben');
       route();
     });
   });
+}
+
+// Zusatzdaten aus der Abrechnung (bei einem Tier auf der Gutschrift auch Abzüge und Summen)
+function abrechnungExtra(res, t) {
+  const x = { quelle: 'PDF', gutschriftDatum: res.gutschriftDatum, lieferDatum: res.lieferDatum, nummer: res.nummer,
+    lebG: t.lebG, ausbeute: t.ausbeute, ff: t.ff, mwstSatz: t.mwstSatz, geb: t.geb, tiereAufGutschrift: res.tiere.length };
+  if (res.tiere.length === 1) Object.assign(x, { abzuege: res.abzuege, abzugSumme: Math.round(res.abzugSumme * 100) / 100, netto: res.netto, mwst: res.mwst, gutschrift: res.gutschrift });
+  return x;
+}
+
+async function saveBeleg(animalId, p, date) {
+  const rec = { id: db.newId(), animalId, kind: p.kind, name: p.name, type: p.type, blob: p.blob, date: date || todayIso(), created: Date.now(), nummer: p.nummer || '' };
+  await db.put('files', rec);
+  return rec;
 }
 
 async function deleteAnimal(a) {
@@ -743,6 +862,7 @@ async function deleteAnimal(a) {
   for (const n of await db.byIndex('notes', 'animalId', a.id)) await db.del('notes', n.id);
   for (const p of await db.byIndex('photos', 'animalId', a.id)) await db.del('photos', p.id);
   for (const e of await db.byIndex('events', 'animalId', a.id)) await db.del('events', e.id);
+  for (const x of await db.byIndex('files', 'animalId', a.id)) await db.del('files', x.id);
   for (const k of animals.filter(x => x.damId === a.id)) { k.damId = ''; await db.put('animals', k); }
   await db.del('animals', a.id);
   await reload();
@@ -849,10 +969,13 @@ async function viewMehr() {
       <button class="row" id="pdf"><span class="row-icon">📄</span><span class="row-main"><b>Tierliste als PDF</b><small>tagesaktuell, zum Drucken oder Teilen</small></span><span class="row-go">›</span></button>
       <a class="row" href="#/sicherung"><span class="row-icon">💾</span><span class="row-main"><b>Datensicherung</b><small>${last ? 'Letzte Sicherung: ' + fmtDateTime(last) : 'Noch keine Sicherung'}</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/kalbeliste"><span class="row-icon">🐣</span><span class="row-main"><b>Kalbeliste und Fruchtbarkeit</b><small>erwartete Kalbungen, Zwischenkalbezeit je Kuh</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/schlachtplan"><span class="row-icon">🚚</span><span class="row-main"><b>Schlachtplanung</b><small>Vorschläge je Kalb, Sammeltransport, angemeldete Termine</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/abrechnung"><span class="row-icon">📄</span><span class="row-main"><b>Schlachtabrechnung einlesen</b><small>PDF „Gutschrift - Schlachttiere“: Gewicht, Klasse, Preis übernehmen</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/archiv"><span class="row-icon">📦</span><span class="row-main"><b>Archiv</b><small>abgegangene Tiere</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/archivexport"><span class="row-icon">🗜</span><span class="row-main"><b>Archiv exportieren (ZIP)</b><small>Tabellen, Fotos und Abrechnungen je Jahr oder Zeitraum, für den PC</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/einstellungen"><span class="row-icon">⚙️</span><span class="row-main"><b>Einstellungen</b></span><span class="row-go">›</span></a>
     </div>
-    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 2. Alle Daten liegen nur auf diesem Handy.</p>`;
+    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 3. Alle Daten liegen nur auf diesem Handy.</p>`;
   $('#pdf').addEventListener('click', makePdf);
 }
 
@@ -865,6 +988,7 @@ async function makePdf() {
     others: sortAnimals(act.filter(a => a.role !== 'kuh' && a.role !== 'kalb')),
     byId, currentCalf,
     stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events),
+    schlachtVorschlag: k => { const p = planOf(k); return p.proposal ? `Vorschlag ${fmtDate(p.proposal)}` : ''; },
     nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
@@ -944,6 +1068,14 @@ const REPRO_FIELDS = [
   ['zielZkz', 'Ziel-Zwischenkalbezeit (Tage)', 330, 450],
   ['kastrationTage', 'Erinnerung Kastration (männliche Kälber) im Alter von … Tagen', 0, 365]
 ];
+const SCHLACHT_FIELDS = [
+  ['schlachtPuffer', 'Vorschläge mindestens … Tage vor dem 1. Geburtstag', 0, 60],
+  ['schlachtVorKalbung', 'Zieltermin … Tage vor der nächsten Kalbung der Mutter', 0, 120],
+  ['schlachtFenster', 'Fenster ± … Tage um den Zieltermin', 0, 42],
+  ['sammelMax', 'Sammeltransport: höchstens … Tage Abweichung', 0, 42],
+  ['zwillingTage', 'Zwei Kälber an einer Kuh: Erinnerung … Tage nach Geburt bzw. Zugang', 0, 120],
+  ['planVorlauf', 'An die Anmeldung spätestens … Tage vor dem Vorschlag erinnern', 0, 180]
+];
 async function viewEinstellungen() {
   setTitle('Einstellungen');
   const count = await db.getMeta('recentCount', 5);
@@ -958,6 +1090,9 @@ async function viewEinstellungen() {
       <h3>Fruchtbarkeit und Termine</h3>
       ${REPRO_FIELDS.map(([k, l, min, max]) => `<label>${l}<input type="number" name="r_${k}" min="${min}" max="${max}" inputmode="numeric" value="${settings[k]}"></label>`).join('')}
       <p class="muted small">Brunstintervall und Trächtigkeitsdauer lassen sich bei jeder Kuh abweichend einstellen (Karteikarte → Fruchtbarkeit).</p>
+      <h3>Schlachtplanung</h3>
+      <label>Schlachttag<select name="r_schlachtWochentag">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${Number(settings.schlachtWochentag) === n ? 'selected' : ''}>${wochentagName(n)}</option>`).join('')}</select></label>
+      ${SCHLACHT_FIELDS.map(([k, l, min, max]) => `<label>${l}<input type="number" name="r_${k}" min="${min}" max="${max}" inputmode="numeric" value="${settings[k]}"></label>`).join('')}
       <button class="btn btn-primary btn-block">Speichern</button>
     </form>
     <div class="card"><h3>Speicher</h3>
@@ -971,6 +1106,8 @@ async function viewEinstellungen() {
     await db.setMeta('backupDays', Math.max(1, Math.min(60, Number(f.get('backupDays')) || 7)));
     const r = {};
     REPRO_FIELDS.forEach(([k, , min, max]) => { r[k] = Math.max(min, Math.min(max, Number(f.get('r_' + k)) || DEFAULTS[k])); });
+    SCHLACHT_FIELDS.forEach(([k, , min, max]) => { const v = Number(f.get('r_' + k)); r[k] = Math.max(min, Math.min(max, Number.isFinite(v) && f.get('r_' + k) !== '' ? v : DEFAULTS[k])); });
+    r.schlachtWochentag = Number(f.get('r_schlachtWochentag')) || DEFAULTS.schlachtWochentag;
     await db.setMeta('repro', r);
     await reload();
     toast('Einstellungen gespeichert');
@@ -1526,8 +1663,15 @@ async function checkSharedFile() {
     history.replaceState(null, '', location.pathname + '#/import');
     if (!res) return;
     const name = decodeURIComponent(res.headers.get('X-File-Name') || 'geteilte-datei.csv');
+    const type = res.headers.get('X-File-Type') || '';
     const blob = await res.blob();
     await cache.delete('shared-file');
+    if (/\.pdf$/i.test(name) || type === 'application/pdf') {
+      history.replaceState(null, '', location.pathname + '#/abrechnung');
+      route();
+      await loadAbrechnung(new File([blob], name, { type: 'application/pdf' }));
+      return;
+    }
     await loadImportFile(new File([blob], name));
   } catch (e) {
     toast('Geteilte Datei konnte nicht gelesen werden');
@@ -1638,16 +1782,18 @@ function reproHtml(a) {
 }
 
 // Schlachttermin von Kalb oder Kuh (Kuh nur, wenn sie nicht mehr belegt wird). Es wird nur gewarnt, Speichern bleibt möglich.
-// Ergebnis: [{ text, animalId? }] – animalId: Knopf „zum Kalb“
+// Ergebnis: [{ text, animalId? }] – animalId: Knopf „zum Kalb“ bzw. „zur Kuh“
 function schlachtWarnings(a, date) {
-  const w = [];
-  const wz = wartezeitBis(a.id, events);
-  if (wz && date <= wz) w.push({ text: `Der Termin liegt in der Wartezeit (bis ${fmtDate(wz)}).` });
+  const w = datumWarnungen(a, date, schlachtCtx()).map(text => ({ text }));
   if (a.role === 'kalb') {
-    if (a.birth && date > addDays(a.birth, 365)) w.push({ text: `Das Kalb ist dann älter als ein Jahr (1 Jahr am ${fmtDate(addDays(a.birth, 365))}).` });
     const m = a.damId ? byId[a.damId] : null;
-    if (m && m.status !== 'archiv' && m.schlachtDatum && date >= m.schlachtDatum) {
-      w.push({ text: `Die ${a.damType === 'amme' ? 'Amme' : 'Mutter'} ${m.name || shortOm(m.om)} wird schon am ${fmtDate(m.schlachtDatum)} geschlachtet. Das Kalb muss vorher weg.`, animalId: m.id });
+    const mw = a.damType === 'amme' ? 'Amme' : 'Mutter';
+    if (m && m.status !== 'archiv' && m.schlachtDatum) {
+      w.push(date >= m.schlachtDatum
+        ? { text: `Die ${mw} ${m.name || shortOm(m.om)} wird schon am ${fmtDate(m.schlachtDatum)} geschlachtet. Das Kalb muss vorher weg.`, animalId: m.id }
+        : { text: `Hinweis: Die ${mw} ${m.name || shortOm(m.om)} hat einen Schlachttermin am ${fmtDate(m.schlachtDatum)}.`, animalId: m.id });
+    } else if (m && m.status !== 'archiv' && m.keineBelegung) {
+      w.push({ text: `Hinweis: Die ${mw} ${m.name || shortOm(m.om)} wird nicht mehr belegt.`, animalId: m.id });
     }
   }
   if (a.role === 'kuh') {
@@ -1661,6 +1807,7 @@ function schlachtWarnings(a, date) {
       const name = `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Ammenkalb)' : ''}`;
       if (!k.schlachtDatum) w.push({ text: `Das Kalb ${name} hat noch KEINEN Schlachttermin. Es muss vor der Kuh weg.`, animalId: k.id });
       else if (k.schlachtDatum >= date) w.push({ text: `Das Kalb ${name} wird erst am ${fmtDate(k.schlachtDatum)} geschlachtet, also nicht vor der Kuh.`, animalId: k.id });
+      else w.push({ text: `Hinweis: Das Kalb ${name} hat den Schlachttermin ${fmtDate(k.schlachtDatum)}.`, animalId: k.id });
     }
   }
   return w;
@@ -1677,13 +1824,18 @@ function schlachtCardHtml(a) {
     ${d ? `<p><b>Schlachttermin: ${weekday(d)} ${fmtDate(d)}</b>${a.birth && a.role === 'kalb' ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
       ${a.schlachtNotiz ? `<p class="pre small">${esc(a.schlachtNotiz)}</p>` : ''}
       ${warnListHtml(warn)}`
-      : '<p class="muted">Noch kein Schlachttermin vergeben.</p>'}
-    <button class="btn btn-block" id="schlacht-edit">${d ? 'Schlachttermin ändern' : 'Schlachttermin eintragen'}</button></div>`;
+      : a.role === 'kalb' ? vorschlagHtml(a) : '<p class="muted">Noch kein Schlachttermin vergeben.</p>'}
+    ${!d && a.role === 'kalb' && planOf(a).proposal ? '<button class="btn btn-primary btn-block" id="schlacht-take">✓ Vorschlag übernehmen</button>' : ''}
+    <button class="btn btn-block" id="schlacht-edit">${d ? 'Schlachttermin ändern' : a.role === 'kalb' ? 'Anderen Tag wählen' : 'Schlachttermin eintragen'}</button>
+    ${d ? '<button class="btn btn-block" id="schlacht-done">📦 Geschlachtet: Abrechnung / Abgang eintragen</button>' : ''}</div>`;
 }
 
-function editSchlacht(a) {
+function editSchlacht(a, after) {
+  const done = after || (() => viewTier(a.id));
+  const vorschlag = !a.schlachtDatum && a.role === 'kalb' ? planOf(a).proposal : '';
   modal(`<h2>Schlachttermin: ${esc(a.name || shortOm(a.om))}</h2><form id="slf" class="form">
-    <label>Datum<input type="date" name="datum" value="${esc(a.schlachtDatum || '')}"></label>
+    <label>Datum<input type="date" name="datum" value="${esc(a.schlachtDatum || vorschlag || '')}"></label>
+    ${vorschlag ? `<p class="muted small">Vorgeschlagen: ${weekday(vorschlag)} ${fmtDate(vorschlag)}. Jeder andere Tag ist möglich, die App warnt nur.</p>` : ''}
     <label>Notiz (optional)<textarea name="notiz" rows="2" placeholder="z. B. Sammeltransport, Schlachthof${a.role === 'kuh' ? ', Grund' : ''}">${esc(a.schlachtNotiz || '')}</textarea></label>
     <div id="sl-warn"></div>
     <div class="btn-row">${a.schlachtDatum ? '<button type="button" class="btn btn-danger-outline" id="sl-del">Entfernen</button>' : ''}
@@ -1701,22 +1853,23 @@ function editSchlacht(a) {
       e.preventDefault();
       const f = new FormData(e.target);
       const datum = f.get('datum') || '';
-      const w = datum ? schlachtWarnings(a, datum) : [];
+      const w = datum ? schlachtWarnings(a, datum).filter(x => !x.text.startsWith('Hinweis')) : [];
       // Nur warnen, aber unmissverständlich: Speichern erst nach ausdrücklicher Bestätigung
       if (w.length && !await confirmDlg(`ACHTUNG – ${w.map(x => x.text).join(' ')} Trotzdem speichern (z. B. Notschlachtung)?`, 'Trotzdem speichern', true)) return;
       a.schlachtDatum = datum;
       a.schlachtNotiz = String(f.get('notiz') || '').trim();
       await saveAnimal(a, a.schlachtDatum ? `Schlachttermin ${fmtDate(a.schlachtDatum)}` : 'Schlachttermin entfernt');
       close();
-      toast('Gespeichert');
-      viewTier(a.id);
+      toast(a.schlachtDatum ? 'Gespeichert – bitte auch in der RZapp anmelden' : 'Gespeichert');
+      done();
+      if (a.role === 'kuh' && a.schlachtDatum) await kalbHinweis(a, `${a.name || shortOm(a.om)} hat jetzt einen Schlachttermin (${fmtDate(a.schlachtDatum)}).`);
     });
     if ($('#sl-del', wrap)) $('#sl-del', wrap).addEventListener('click', async () => {
       a.schlachtDatum = '';
       a.schlachtNotiz = '';
       await saveAnimal(a, 'Schlachttermin entfernt');
       close();
-      viewTier(a.id);
+      done();
     });
   });
 }
@@ -1739,6 +1892,8 @@ function bindRepro(a) {
   $$('[data-ev]').forEach(b => b.addEventListener('click', () => editEvent(events.find(e => e.id === b.dataset.ev), () => viewTier(a.id))));
   if ($('#cow-own')) $('#cow-own').addEventListener('click', () => editCowOwn(a));
   if ($('#schlacht-edit')) $('#schlacht-edit').addEventListener('click', () => editSchlacht(a));
+  if ($('#schlacht-take')) $('#schlacht-take').addEventListener('click', () => takeVorschlag(a, planOf(a).proposal, '', () => viewTier(a.id)));
+  if ($('#schlacht-done')) $('#schlacht-done').addEventListener('click', () => editAbgang(a));
   if ($('#keine-belegung')) $('#keine-belegung').addEventListener('change', async e => {
     const on = e.target.checked;
     if (on && !await confirmDlg(`${a.name || shortOm(a.om)} wird nicht mehr belegt? Die Termine für Belegung und Brunst entfallen. Das lässt sich jederzeit wieder ausschalten.`, 'Ja')) { e.target.checked = false; return; }
@@ -1747,6 +1902,7 @@ function bindRepro(a) {
     await saveAnimal(a, on ? 'Wird nicht mehr belegt' : 'Wird wieder belegt');
     toast(on ? 'Gespeichert: wird nicht mehr belegt' : 'Gespeichert: wird wieder belegt');
     viewTier(a.id);
+    if (on) await kalbHinweis(a, `${a.name || shortOm(a.om)} wird nicht mehr belegt.`);
   });
   if ($('#no-kastr')) $('#no-kastr').addEventListener('change', async e => {
     a.keineKastration = e.target.checked;
@@ -1901,7 +2057,8 @@ function editEvent(ev, after) {
 
 // ---------- Termine ----------
 const RANGE_LABEL = { heute: 'Heute', morgen: 'Morgen', woche: '7 Tage', monat: '30 Tage' };
-const ACTION_LABEL = { belegung: '💉 Belegung eintragen', tu: '🔍 TU eintragen', kalbung: '🐣 Kalbung eintragen', brunst: '💗 Brunst eintragen', kastration: '✂️ Kastration eintragen' };
+const ACTION_LABEL = { belegung: '💉 Belegung eintragen', tu: '🔍 TU eintragen', kalbung: '🐣 Kalbung eintragen', brunst: '💗 Brunst eintragen', kastration: '✂️ Kastration eintragen',
+  schlachtplan: '🚚 Zur Schlachtplanung', abgang: '📦 Geschlachtet: Abrechnung / Abgang eintragen' };
 
 function terminRowHtml(t, today) {
   const a = t.animalId ? byId[t.animalId] : null;
@@ -1913,7 +2070,7 @@ function terminRowHtml(t, today) {
 }
 
 function termIcon(t) {
-  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚', 'schlacht-planen': '🗓', 'zwei-kaelber': '👥' }[t.kind] || '📅';
 }
 
 function currentTermine() {
@@ -1935,7 +2092,7 @@ function viewTermine() {
     ${overdue.length ? `<h3 class="sec warn-text">Überfällig / noch offen (${overdue.length})</h3><div class="list">${overdue.map(t => terminRowHtml(t, today)).join('')}</div>` : ''}
     ${Object.keys(groups).length ? Object.entries(groups).map(([d, l]) => `<h3 class="sec">${dayHead(d)}</h3><div class="list">${l.map(t => terminRowHtml(t, today)).join('')}</div>`).join('')
       : `<p class="muted">${termRange === 'heute' ? 'Heute steht nichts an.' : 'In diesem Zeitraum steht nichts an.'}</p>`}
-    <div class="btn-row"><button class="btn" id="t-pdf">📄 Als PDF</button><a class="btn" href="#/kalbeliste">🐣 Kalbeliste</a></div>
+    <div class="btn-row"><button class="btn" id="t-pdf">📄 Als PDF</button><a class="btn" href="#/kalbeliste">🐣 Kalbeliste</a><a class="btn" href="#/schlachtplan">🚚 Schlachtplanung</a></div>
     <p class="muted small">Termine entstehen von selbst aus Kalbungen, Belegungen, TUs, Behandlungen und Kälbern. Abstände unter Mehr → Einstellungen.</p>
     <button class="fab" id="add-term" aria-label="Eigenen Termin anlegen">＋</button>`;
   $$('[data-range]').forEach(c => c.addEventListener('click', () => { termRange = c.dataset.range; viewTermine(); }));
@@ -1950,7 +2107,8 @@ function openTermin(t) {
   modal(`<h2>${termIcon(t)} ${esc(t.title)}</h2>
     <p>${a ? `<b>${esc(a.name || '')}</b> ${omHtml(a.om)}<br>` : ''}${fmtDate(t.date)} · ${esc(t.detail)}</p>
     <div class="form">
-      ${t.action ? `<button class="btn btn-primary btn-block" id="t-do">${ACTION_LABEL[t.action]}</button>` : ''}
+      ${t.kind === 'schlacht-planen' && a && planOf(a).proposal ? `<button class="btn btn-primary btn-block" id="t-take">✓ Vorschlag übernehmen: ${weekday(planOf(a).proposal)} ${fmtDate(planOf(a).proposal)}</button>` : ''}
+      ${t.action ? `<button class="btn ${t.kind === 'schlacht-planen' ? '' : 'btn-primary'} btn-block" id="t-do">${ACTION_LABEL[t.action]}</button>` : ''}
       ${t.eventId ? '<button class="btn btn-block" id="t-edit">Termin bearbeiten</button>' : ''}
       ${a ? '<button class="btn btn-block" id="t-animal">Zum Tier</button>' : ''}
       ${t.kind === 'kastration' ? '<button class="btn btn-block" id="t-nok">Kastration entfällt</button>' : ''}
@@ -1958,7 +2116,13 @@ function openTermin(t) {
       <button class="btn btn-block" data-close="">Schließen</button>
     </div>`, (wrap, close) => {
     const back = () => route();
-    if ($('#t-do', wrap)) $('#t-do', wrap).addEventListener('click', () => { close(); editEvent({ animalId: t.animalId, type: t.action }, back); });
+    if ($('#t-take', wrap)) $('#t-take', wrap).addEventListener('click', () => { close(); takeVorschlag(a, planOf(a).proposal, '', back); });
+    if ($('#t-do', wrap)) $('#t-do', wrap).addEventListener('click', () => {
+      close();
+      if (t.action === 'schlachtplan') location.hash = '#/schlachtplan';
+      else if (t.action === 'abgang') editAbgang(a);
+      else editEvent({ animalId: t.animalId, type: t.action }, back);
+    });
     if ($('#t-edit', wrap)) $('#t-edit', wrap).addEventListener('click', () => { close(); editEvent(events.find(e => e.id === t.eventId), back); });
     if ($('#t-animal', wrap)) $('#t-animal', wrap).addEventListener('click', () => { close(); location.hash = '#/tier/' + encodeURIComponent(a.id); });
     if ($('#t-nok', wrap)) $('#t-nok', wrap).addEventListener('click', async () => {
@@ -2130,6 +2294,411 @@ function nextTerminOf(animalId, all) {
   const today = todayIso();
   const t = all.find(x => x.animalId === animalId && x.kind !== 'wartezeit' && x.kind !== 'schlachtung' && !doneTermine[x.key] && (x.date >= today || x.open));
   return t ? `${t.title.replace('Trächtigkeitsuntersuchung', 'TU')} ${fmtShort(t.date)}` : '';
+}
+
+// ==================== Etappe 3: Schlachtplanung, Abrechnung, Archiv-Export ====================
+
+function schlachtCtx() {
+  return { byId, events, set: settings, today: todayIso(), stateOf, calvesOf };
+}
+
+function planOf(k) {
+  return planCalf(k, schlachtCtx());
+}
+
+const tagText = d => `${weekday(d)} ${fmtDate(d)}`;
+const devText = n => n === 0 ? 'genau am Zieltermin' : `${Math.abs(n)} ${Math.abs(n) === 1 ? 'Tag' : 'Tage'} ${n > 0 ? 'nach' : 'vor'} dem Zieltermin`;
+
+// Mehrere Kälber an der Mutter / Amme dieses Kalbes, noch keines mit Termin?
+function zwillingHinweis(k) {
+  const m = k.damId ? byId[k.damId] : null;
+  if (!m || m.status === 'archiv') return '';
+  const kids = calvesOf(m);
+  if (kids.length < 2 || kids.some(x => x.schlachtDatum)) return '';
+  return `${kids.length} Kälber bei ${m.name || shortOm(m.om)}: Eines geht meist mit 2–3 Monaten früher weg (je nach Kondition). Dafür ist jeder Wochentag möglich – „Anderen Tag wählen“.`;
+}
+
+// Vorschlag auf der Karteikarte eines Kalbes ohne Termin
+function vorschlagHtml(k) {
+  const p = planOf(k);
+  if (!p.proposal) return `<p class="muted">Noch kein Schlachttermin. ${esc(p.basisText || '')}</p>`;
+  const w = [...p.warnings, ...datumWarnungen(k, p.proposal, schlachtCtx())];
+  const zw = zwillingHinweis(k);
+  const mHint = schlachtWarnings(k, p.proposal).filter(x => x.animalId);
+  return `<p>Vorschlag: <b>${tagText(p.proposal)}</b> <span class="muted">(Alter dann ${ageText(k.birth, p.proposal)})</span>
+      ${p.vorlaeufig ? badge('vorläufig', 'b-warn') : ''}</p>
+    <p class="muted small">${esc(p.basisText)}.<br>${p.basis === 'alter' ? 'Spätester Vorschlag vor dem 1. Geburtstag' : `Zieltermin ${fmtDate(p.ideal)} (6 Wochen vor der Kalbung), gut von ${fmtDate(p.von)} bis ${fmtDate(p.bis)}`}.<br>1. Geburtstag: ${fmtDate(p.geburtstag)}</p>
+    ${w.length ? `<div class="card stop">${w.map(x => `<div class="warn-item"><b>⚠ ${esc(x)}</b></div>`).join('')}</div>` : ''}
+    ${mHint.length ? warnListHtml(mHint) : ''}
+    ${zw ? `<div class="card warn small">👥 ${esc(zw)}</div>` : ''}`;
+}
+
+// Ein Tipp übernimmt den Vorschlag
+async function takeVorschlag(k, date, notiz, after) {
+  if (!k || !date) return;
+  k.schlachtDatum = date;
+  k.schlachtNotiz = notiz || k.schlachtNotiz || '';
+  await saveAnimal(k, `Schlachttermin ${fmtDate(date)}`);
+  toast(`Schlachttermin ${tagText(date)} gespeichert – bitte auch in der RZapp anmelden`);
+  after && after();
+}
+
+// Hinweis auf die Kälber, wenn die Kuh nicht mehr belegt wird oder einen Schlachttermin bekommt
+function kalbHinweis(cow, grund) {
+  const kids = calvesOf(cow);
+  if (!kids.length) return Promise.resolve();
+  return modal(`<h2>👥 Kalb beachten</h2><p>${esc(grund)}</p>
+    <div class="list">${kids.map(k => `<a class="row" href="#/tier/${encodeURIComponent(k.id)}">${sexIcon(k)}
+      <span class="row-main"><b>${esc(k.name || '(ohne Name)')}</b> ${omHtml(k.om)}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}
+      <small>${k.schlachtDatum ? `Schlachttermin ${tagText(k.schlachtDatum)}` : '<b class="warn-text">noch kein Schlachttermin</b>'}</small></span><span class="row-go">›</span></a>`).join('')}</div>
+    <div class="btn-row"><button class="btn btn-primary" data-close="">OK</button></div>`, wrap => {
+    $$('a.row', wrap).forEach(x => x.addEventListener('click', () => closeAllModals()));
+  });
+}
+
+// ---------- Schlachtplanung ----------
+function viewSchlachtplan() {
+  setTitle('Schlachtplanung');
+  const ctx = schlachtCtx();
+  const act = active();
+  const calves = act.filter(a => a.role === 'kalb');
+  const open = calves.filter(k => !k.schlachtDatum).map(k => planCalf(k, ctx)).sort((x, y) => (x.proposal || '9').localeCompare(y.proposal || '9'));
+  const booked = act.filter(a => a.schlachtDatum).sort((x, y) => x.schlachtDatum.localeCompare(y.schlachtDatum));
+  // Kälber einer Kuh mit zwei Kälbern (noch keines vergeben) bleiben aus dem Sammeltransport, eines geht ohnehin früher
+  const twinIds = new Set(mehrereKaelber(cowsActive(), ctx).filter(g => !g.erledigt).flatMap(g => g.kids.map(k => k.id)));
+  const groups = sammelVorschlaege(open.filter(p => p.basis !== 'ohne' && !twinIds.has(p.calf.id)), booked.filter(a => a.schlachtDatum > todayIso()).map(a => ({ date: a.schlachtDatum, animal: a })), ctx);
+  const twins = mehrereKaelber(cowsActive(), ctx).filter(g => !g.erledigt);
+  const nm = a => `<b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}`;
+  const groupHtml = (g, i) => `<div class="card">
+    <h3>🚚 ${tagText(g.date)} – ${g.members.length + g.booked.length} Tiere gemeinsam</h3>
+    ${g.booked.map(a => `<p class="small">✓ ${nm(a)} <span class="muted">schon vergeben</span></p>`).join('')}
+    ${g.members.map(m => `<p class="small">${nm(m.plan.calf)} <span class="muted">· ${devText(m.dev)}${m.devVorschlag ? ` · statt ${fmtShort(m.plan.proposal)}` : ''}</span></p>`).join('')}
+    ${[...new Set(g.members.flatMap(m => datumWarnungen(m.plan.calf, g.date, ctx)))].map(x => `<p class="small warn-text">⚠ ${esc(x)}</p>`).join('')}
+    <button class="btn btn-primary btn-block" data-group="${i}">✓ ${g.members.length === 1 ? 'Übernehmen' : `Alle ${g.members.length} übernehmen`}</button></div>`;
+  const openRow = p => {
+    const k = p.calf;
+    const w = p.proposal ? [...p.warnings, ...datumWarnungen(k, p.proposal, ctx)] : p.warnings;
+    return `<div class="card">
+      <div>${sexIcon(k)}${nm(k)}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''} ${p.vorlaeufig ? badge('vorläufig', 'b-warn') : ''}</div>
+      ${p.proposal ? `<p>Vorschlag <b>${tagText(p.proposal)}</b> <span class="muted">(Alter dann ${ageText(k.birth, p.proposal)})</span></p>` : '<p class="muted">Kein Vorschlag (Geburtsdatum fehlt).</p>'}
+      <p class="muted small">${esc(p.basisText || '')}${p.ideal && p.basis !== 'alter' ? ` · Zieltermin ${fmtDate(p.ideal)}` : ''}${p.geburtstag ? ` · 1. Geburtstag ${fmtDate(p.geburtstag)}` : ''}</p>
+      ${w.map(x => `<p class="small warn-text">⚠ ${esc(x)}</p>`).join('')}
+      <div class="btn-row">${p.proposal ? `<button class="btn btn-primary" data-take="${esc(k.id)}">✓ Übernehmen</button>` : ''}<button class="btn" data-other="${esc(k.id)}">Anderer Tag</button></div></div>`;
+  };
+  const bookedRow = a => {
+    const w = schlachtWarnings(a, a.schlachtDatum);
+    return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
+      <span class="row-main">${nm(a)}<small>${tagText(a.schlachtDatum)}${a.birth && a.role === 'kalb' ? ` · Alter dann ${ageText(a.birth, a.schlachtDatum)}` : ''}${a.schlachtNotiz ? ' · ' + esc(a.schlachtNotiz) : ''}</small>
+      ${w.map(x => `<small class="warn-text">⚠ ${esc(x.text)}</small>`).join('')}</span><span class="row-go">›</span></a>`;
+  };
+  main().innerHTML = `
+    <a class="back" href="#/termine">‹ Termine</a>
+    <p class="muted small">Ziel: Kalb 6 Wochen vor der nächsten Kalbung der Mutter weg (±2 Wochen), Vorschläge immer ${wochentagName(settings.schlachtWochentag)}s und mindestens ${settings.schlachtPuffer} Tage vor dem 1. Geburtstag. Jeder Vorschlag lässt sich übersteuern.</p>
+    ${groups.length ? `<h3 class="sec">Sammeltransport (${groups.length})</h3>${groups.map(groupHtml).join('')}` : ''}
+    ${twins.length ? `<h3 class="sec">Zwei Kälber bei einer Kuh</h3>${twins.map(g => `<div class="card warn">
+      <p>👥 <b>${esc(g.cow.name || shortOm(g.cow.om))}</b> hat ${g.kids.length} Kälber. Eines geht meist mit 2–3 Monaten früher weg, jeder Wochentag möglich.</p>
+      <div class="btn-row">${g.kids.map(k => `<button class="btn" data-other="${esc(k.id)}">Termin für ${esc(k.name || shortOm(k.om))}</button>`).join('')}</div></div>`).join('')}` : ''}
+    <h3 class="sec">Noch ohne Termin (${open.length})</h3>
+    ${open.map(openRow).join('') || '<p class="muted">Alle Kälber haben einen Schlachttermin.</p>'}
+    <h3 class="sec">Vergebene Termine (${booked.length})</h3>
+    <div class="list">${booked.map(bookedRow).join('') || '<p class="muted">Noch keine.</p>'}</div>
+    <div class="btn-row"><button class="btn" id="sp-pdf">📄 Als PDF</button></div>`;
+  const back = () => viewSchlachtplan();
+  $$('[data-take]').forEach(b => b.addEventListener('click', () => { const k = byId[b.dataset.take]; takeVorschlag(k, planOf(k).proposal, '', back); }));
+  $$('[data-other]').forEach(b => b.addEventListener('click', () => editSchlacht(byId[b.dataset.other], back)));
+  $$('[data-group]').forEach(b => b.addEventListener('click', async () => {
+    const g = groups[Number(b.dataset.group)];
+    for (const m of g.members) {
+      m.plan.calf.schlachtDatum = g.date;
+      m.plan.calf.schlachtNotiz = m.plan.calf.schlachtNotiz || 'Sammeltransport';
+      await saveAnimal(m.plan.calf, `Schlachttermin ${fmtDate(g.date)} (Sammeltransport)`);
+    }
+    toast(`${g.members.length} ${g.members.length === 1 ? 'Termin' : 'Termine'} am ${tagText(g.date)} gespeichert – bitte auch in der RZapp anmelden`);
+    back();
+  }));
+  $('#sp-pdf').addEventListener('click', async () => {
+    if (!window.jspdf) { toast('PDF-Baustein fehlt. App einmal mit Internet öffnen.'); return; }
+    const sections = [];
+    sections.push({ title: 'Vergebene Termine', head: ['Datum', 'Nr.', 'Name', 'Alter dann', 'Hinweis'],
+      body: booked.length ? booked.map(a => [tagText(a.schlachtDatum), shortOm(a.om), a.name || '', a.birth && a.role === 'kalb' ? ageText(a.birth, a.schlachtDatum) : 'Kuh',
+        schlachtWarnings(a, a.schlachtDatum).map(x => x.text).join(' ') || a.schlachtNotiz || '']) : [['', '', '', '', 'keine']] });
+    sections.push({ title: 'Vorschläge (noch nicht vergeben)', head: ['Vorschlag', 'Nr.', 'Name', 'Alter dann', 'Grundlage'],
+      body: open.length ? open.map(p => [p.proposal ? tagText(p.proposal) : '–', shortOm(p.calf.om), p.calf.name || '', p.proposal ? ageText(p.calf.birth, p.proposal) : '',
+        (p.basisText || '') + (p.vorlaeufig ? ' (vorläufig)' : '')]) : [['', '', '', '', 'keine']] });
+    if (groups.length) sections.push({ title: 'Sammeltransport-Vorschläge', head: ['Datum', 'Tiere'],
+      body: groups.map(g => [tagText(g.date), [...g.booked.map(a => (a.name || shortOm(a.om)) + ' (vergeben)'), ...g.members.map(m => m.plan.calf.name || shortOm(m.plan.calf.om))].join(', ')]) });
+    const blob = buildTablePdf({ title: 'Schlachtplanung', subtitle: `Stand ${fmtDate(todayIso())}`, sections });
+    const r = await shareOrDownload(new File([blob], `Schlachtplanung-${todayIso()}.pdf`, { type: 'application/pdf' }), 'Schlachtplanung');
+    if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
+  });
+}
+
+// ---------- Schlachtabrechnung einlesen ----------
+let abrState = null;
+
+function viewAbrechnung() {
+  setTitle('Schlachtabrechnung');
+  const st = abrState;
+  if (!st) {
+    main().innerHTML = `
+      <a class="back" href="#/archiv">‹ Archiv</a>
+      <div class="card"><p>Die Abrechnung („Gutschrift - Schlachttiere“) als PDF aus dem Portal laden und hier auswählen, oder in der Download-Liste antippen und über „Teilen“ an den Herdenmanager schicken.</p>
+      <p class="muted small">Die App liest Ohrmarke, Kategorie, Gewicht, Handels- und Fettklasse, Preis und Wert aus und hängt die PDF an jedes Tier. Die Tiere kommen als „Schlachtung“ ins Archiv. Alles bleibt am Handy.</p>
+      <button class="btn btn-primary btn-block" id="ab-pick">📄 PDF auswählen</button></div>
+      <p class="muted small">Ohne PDF (z. B. privater Händler): beim Tier „Abgang eintragen“ und die Werte von Hand eingeben.</p>`;
+    $('#ab-pick').addEventListener('click', async () => { const f = await pickFile('application/pdf,.pdf'); if (f) loadAbrechnung(f); });
+    return;
+  }
+  const { res } = st;
+  const byOm = Object.fromEntries(animals.map(a => [a.om, a]));
+  const rows = res.tiere.map((t, i) => {
+    const a = byOm[t.om];
+    const dup = a && a.abgang && a.abgang.schlacht && a.abgang.schlacht.nummer && a.abgang.schlacht.nummer === res.nummer;
+    return `<div class="imp">
+      <label class="check"><input type="checkbox" data-i="${i}" ${a && st.sel[i] ? 'checked' : ''} ${a ? '' : 'disabled'}>
+      <span><b>${a ? esc(a.name || '(ohne Name)') : 'Nicht im Bestand'}</b> ${omHtml(t.om)}
+      <small>${esc(t.kategorie)}${t.geb ? ' · geb. ' + fmtDate(t.geb) : ''}</small>
+      <small>${schlachtKurz(t)}</small>
+      ${a && a.status === 'archiv' ? `<small class="warn-text">Steht schon im Archiv (${esc(a.abgang ? a.abgang.art : '')}) – die Daten werden ergänzt.</small>` : ''}
+      ${dup ? '<small class="warn-text">Diese Gutschrift ist bei dem Tier schon eingetragen.</small>' : ''}
+      ${a ? '' : '<small class="warn-text">Diese Ohrmarke gibt es in der App nicht.</small>'}</span></label></div>`;
+  }).join('');
+  main().innerHTML = `
+    <a class="back" href="#/archiv">‹ Archiv</a>
+    <div class="card"><h3>Gutschrift ${esc(res.nummer || '')}</h3><dl class="facts">
+      <dt>Gutschriftsdatum</dt><dd>${fmtDate(res.gutschriftDatum) || '–'}</dd>
+      <dt>Lieferdatum</dt><dd>${fmtDate(res.lieferDatum) || '–'}</dd>
+      <dt>Tiere</dt><dd>${res.tiere.length}</dd>
+      ${res.netto !== null ? `<dt>Netto</dt><dd>${euro(res.netto)}</dd>` : ''}
+      ${res.gutschrift !== null ? `<dt>Gutschriftsbetrag</dt><dd><b>${euro(res.gutschrift)}</b></dd>` : ''}
+      ${res.abzuege.length ? `<dt>Abzüge</dt><dd>${euro(res.abzugSumme)}</dd>` : ''}</dl>
+      ${res.fehler.map(x => `<p class="warn-text">⚠ ${esc(x)}</p>`).join('')}</div>
+    ${rows}
+    <div class="btn-row sticky"><button class="btn" id="ab-cancel">Abbrechen</button>${res.tiere.length ? '<button class="btn btn-primary" id="ab-save">Übernehmen</button>' : ''}</div>`;
+  $$('[data-i]').forEach(c => c.addEventListener('change', () => { st.sel[c.dataset.i] = c.checked; }));
+  $('#ab-cancel').addEventListener('click', () => { abrState = null; location.hash = '#/archiv'; });
+  if ($('#ab-save')) $('#ab-save').addEventListener('click', saveAbrechnung);
+}
+
+async function loadAbrechnung(file) {
+  try {
+    toast('Abrechnung wird gelesen …');
+    const res = await readAbrechnung(file);
+    const byOm = Object.fromEntries(animals.map(a => [a.om, a]));
+    abrState = { res, file, sel: res.tiere.map(t => !!byOm[t.om]) };
+  } catch (e) {
+    abrState = null;
+    toast(e && e.message && e.message.includes('Text') ? e.message : 'Die PDF konnte nicht gelesen werden. Bitte beim Tier „Abgang eintragen“ und von Hand ausfüllen.');
+  }
+  if (location.hash !== '#/abrechnung') location.hash = '#/abrechnung'; else viewAbrechnung();
+}
+
+async function saveAbrechnung() {
+  const { res, file, sel } = abrState;
+  const byOm = Object.fromEntries(animals.map(a => [a.om, a]));
+  const datum = res.lieferDatum || res.gutschriftDatum || todayIso();
+  let n = 0;
+  for (let i = 0; i < res.tiere.length; i++) {
+    const t = res.tiere[i];
+    const a = byOm[t.om];
+    if (!a || !sel[i]) continue;
+    const old = a.abgang || {};
+    a.status = 'archiv';
+    a.abgang = { ...old, datum: old.art === 'Schlachtung' && old.datum ? old.datum : datum, art: 'Schlachtung', notiz: old.notiz || '',
+      schlacht: { kategorie: t.kategorie, warmG: t.warmG, kaltG: t.kaltG, hk: t.hk, fk: t.fk, preisKg: t.preisKg, wert: t.wert,
+        bruttoKg: t.bruttoKg ?? null, bruttoWert: t.bruttoWert ?? null, ...abrechnungExtra(res, t) } };
+    a.updated = Date.now();
+    await db.put('animals', a);
+    const have = (await db.byIndex('files', 'animalId', a.id)).some(x => x.kind === 'abrechnung' && x.nummer && x.nummer === res.nummer);
+    if (!have) await saveBeleg(a.id, { kind: 'abrechnung', name: file.name || `Abrechnung-${res.nummer}.pdf`, type: 'application/pdf', blob: file, nummer: res.nummer }, datum);
+    await db.journal('abgang', 'animals', a.id, a.id, `Schlachtabrechnung ${res.nummer}`);
+    n++;
+  }
+  await reload();
+  requestPersist();
+  abrState = null;
+  toast(n ? `${n} ${n === 1 ? 'Tier' : 'Tiere'} mit Schlachtdaten im Archiv` : 'Nichts übernommen');
+  location.hash = '#/archiv';
+}
+
+const euro = v => v === null || v === undefined ? '–' : `${Number(v).toLocaleString('de-AT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const kg = v => v === null || v === undefined ? '' : `${Number(v).toLocaleString('de-AT', { maximumFractionDigits: 1 })} kg`;
+
+function schlachtKurz(s) {
+  const p = [];
+  if (s.kaltG) p.push(`${kg(s.kaltG)} kalt`);
+  if (klasse(s)) p.push(klasse(s));
+  if (s.preisKg) p.push(`${String(s.preisKg.toFixed(2)).replace('.', ',')} €/kg`);
+  if (s.bruttoWert) p.push(`brutto ${euro(s.bruttoWert)}`);
+  else if (s.wert) p.push(`Wert ${euro(s.wert)}`);
+  return p.join(' · ');
+}
+
+// Kurztext für Listen im Archiv
+function abgangKurz(a) {
+  const ab = a.abgang;
+  if (!ab) return '';
+  if (ab.schlacht) return schlachtKurz(ab.schlacht);
+  if (ab.verkauf) return [ab.verkauf.haendler, kg(ab.verkauf.gewicht), ab.verkauf.preis ? euro(ab.verkauf.preis) : ''].filter(Boolean).join(' · ');
+  return '';
+}
+
+// Kennzahlen der angezeigten Schlachtungen (Alter, Gewicht, Preis) – ohne Kostenrechnung
+function archivKennzahlenHtml(list) {
+  const sl = list.filter(a => a.abgang && a.abgang.art === 'Schlachtung' && a.abgang.schlacht && a.role === 'kalb');
+  if (!sl.length) return '';
+  const avg = arr => arr.length ? arr.reduce((s, x) => s + x, 0) / arr.length : null;
+  const alter = avg(sl.filter(a => a.birth).map(a => daysBetween(a.birth, a.abgang.datum)));
+  const kalt = avg(sl.map(a => a.abgang.schlacht.kaltG).filter(Boolean));
+  const preis = avg(sl.map(a => a.abgang.schlacht.preisKg).filter(Boolean));
+  const kl = {};
+  sl.forEach(a => { const k = klasse(a.abgang.schlacht); if (k) kl[k] = (kl[k] || 0) + 1; });
+  return `<div class="card"><h3>Geschlachtete Kälber (${sl.length})</h3><dl class="facts">
+    ${alter !== null ? `<dt>Ø Schlachtalter</dt><dd>${Math.round(alter)} Tage (${(alter / 30.44).toFixed(1).replace('.', ',')} Mon)</dd>` : ''}
+    ${kalt !== null ? `<dt>Ø Kaltgewicht</dt><dd>${kg(kalt)}</dd>` : ''}
+    ${preis !== null ? `<dt>Ø Preis netto</dt><dd>${preis.toFixed(2).replace('.', ',')} €/kg</dd>` : ''}
+    ${Object.keys(kl).length ? `<dt>Klassen</dt><dd>${Object.entries(kl).sort().map(([k, n]) => `${k}: ${n}`).join(', ')}</dd>` : ''}
+  </dl><p class="muted small">Gilt für die Auswahl oben (Suche, Filter). Kosten und Erlös je Kalb wertet Claude am PC aus.</p></div>`;
+}
+
+// Karteikarte im Archiv: Schlacht- bzw. Verkaufsdaten und Belege
+function abgangCardHtml(a) {
+  const ab = a.abgang || {};
+  const s = ab.schlacht;
+  const v = ab.verkauf;
+  const f = [];
+  if (a.birth && ab.datum) f.push(['Alter beim Abgang', `${daysBetween(a.birth, ab.datum)} Tage (${ageText(a.birth, ab.datum)})`]);
+  if (s) {
+    if (s.kategorie) f.push(['Kategorie', esc(s.kategorie)]);
+    if (s.warmG || s.kaltG) f.push(['Gewicht', `${s.warmG ? kg(s.warmG) + ' warm' : ''}${s.warmG && s.kaltG ? ', ' : ''}${s.kaltG ? '<b>' + kg(s.kaltG) + ' kalt</b>' : ''}`]);
+    if (klasse(s)) f.push(['Klasse', `<b>${esc(klasse(s))}</b> <span class="muted">(Handelsklasse ${esc(s.hk || '–')}, Fettklasse ${esc(s.fk || '–')})</span>`]);
+    if (s.preisKg) f.push(['Preis netto', `${s.preisKg.toFixed(2).replace('.', ',')} €/kg · Wert ${euro(s.wert)}`]);
+    if (s.bruttoKg || s.bruttoWert) f.push(['Preis brutto', `${s.bruttoKg ? s.bruttoKg.toFixed(2).replace('.', ',') + ' €/kg · ' : ''}<b>${euro(s.bruttoWert)}</b>`]);
+    if (s.abzuege && s.abzuege.length) f.push(['Abzüge', `<details><summary>${euro(s.abzugSumme)}</summary>${s.abzuege.map(x => `<span class="small">${esc(x.text)}: ${euro(x.wert)}</span>`).join('<br>')}</details>`]);
+    if (s.nummer) f.push(['Gutschrift', `Nr. ${esc(s.nummer)}${s.gutschriftDatum ? ' vom ' + fmtDate(s.gutschriftDatum) : ''}${s.tiereAufGutschrift > 1 ? ` (${s.tiereAufGutschrift} Tiere)` : ''}`]);
+  }
+  if (v) {
+    f.push(['Händler', esc(v.haendler)]);
+    f.push(['Gewicht', kg(v.gewicht)]);
+    f.push(['Gesamtpreis', `<b>${euro(v.preis)}</b>${v.gewicht && v.preis ? ` <span class="muted">(${(v.preis / v.gewicht).toFixed(2).replace('.', ',')} €/kg)</span>` : ''}`]);
+  }
+  return `<div class="card"><h3>${esc(ab.art || 'Abgang')}</h3>
+    ${f.length ? `<dl class="facts">${f.map(([k, x]) => `<dt>${k}</dt><dd>${x}</dd>`).join('')}</dl>` : '<p class="muted">Keine weiteren Daten erfasst.</p>'}
+    <div class="list" id="belege"></div>
+    <button class="btn btn-block" id="ab-edit">Abgangsdaten ändern${ab.art === 'Schlachtung' && !s ? ' / Abrechnung einlesen' : ''}</button></div>`;
+}
+
+async function bindAbgangCard(a) {
+  if (!$('#ab-edit')) return;
+  $('#ab-edit').addEventListener('click', () => editAbgang(a));
+  const files = (await db.byIndex('files', 'animalId', a.id)).sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+  const el = $('#belege');
+  if (!el || !files.length) return;
+  el.innerHTML = files.map(x => `<button class="row" data-file="${esc(x.id)}"><span class="row-icon">${x.type === 'application/pdf' ? '📄' : '🧾'}</span>
+    <span class="row-main"><b>${x.kind === 'abrechnung' ? 'Schlachtabrechnung' : 'Beleg'}</b><small>${esc(x.name)} · ${fmtDate(x.date)}</small></span><span class="row-go">›</span></button>`).join('');
+  $$('[data-file]', el).forEach(b => b.addEventListener('click', () => openBeleg(files.find(x => x.id === b.dataset.file), a)));
+}
+
+function openBeleg(x, a) {
+  modal(`<h2>${x.kind === 'abrechnung' ? '📄 Schlachtabrechnung' : '🧾 Beleg'}</h2><p>${esc(x.name)}<br><span class="muted">${fmtDate(x.date)}</span></p>
+    <div class="form"><button class="btn btn-primary btn-block" id="b-open">Öffnen / Teilen</button>
+    <button class="btn btn-block btn-danger-outline" id="b-del">Löschen</button>
+    <button class="btn btn-block" data-close="">Schließen</button></div>`, (wrap, close) => {
+    $('#b-open', wrap).addEventListener('click', () => shareOrDownload(new File([x.blob], x.name, { type: x.type }), x.name));
+    $('#b-del', wrap).addEventListener('click', async () => {
+      if (!await confirmDlg(`„${x.name}“ löschen?`, 'Löschen', true)) return;
+      await db.del('files', x.id);
+      close();
+      viewTier(a.id);
+    });
+  });
+}
+
+// ---------- Archiv exportieren (ZIP) ----------
+function viewArchivExport() {
+  setTitle('Archiv exportieren');
+  const arch = animals.filter(a => a.status === 'archiv');
+  const years = [...new Set(arch.map(a => (a.abgang && a.abgang.datum || '').slice(0, 4)).filter(Boolean))].sort().reverse();
+  const y = years[0] || todayIso().slice(0, 4);
+  main().innerHTML = `
+    <a class="back" href="#/archiv">‹ Archiv</a>
+    <div class="card form">
+      <p>Die ZIP-Datei enthält eine Tabelle aller Tiere (Excel/CSV) mit Abgangs- und Schlachtdaten, ihre Ereignisse und Notizen sowie Fotos und Abrechnungen, geordnet nach Tier.</p>
+      <div class="chips">${years.map(x => `<button class="chip ${x === y ? 'on' : ''}" data-y="${x}">${x}</button>`).join('')}</div>
+      <div class="two"><label>Abgang von<input type="date" id="x-von" value="${y}-01-01"></label>
+        <label>bis<input type="date" id="x-bis" value="${y}-12-31"></label></div>
+      <p id="x-count" class="muted"></p>
+      <button class="btn btn-primary btn-block" id="x-go">🗜 ZIP erstellen</button>
+    </div>
+    <p class="muted small">Die ZIP-Datei landet in den Downloads (bzw. im Teilen-Menü). Von dort auf den PC kopieren.</p>`;
+  const sel = () => arch.filter(a => a.abgang && a.abgang.datum >= $('#x-von').value && a.abgang.datum <= $('#x-bis').value);
+  const count = () => { const n = sel().length; $('#x-count').textContent = `${n} ${n === 1 ? 'Tier' : 'Tiere'} im Zeitraum.`; };
+  $$('[data-y]').forEach(b => b.addEventListener('click', () => {
+    $$('[data-y]').forEach(x => x.classList.toggle('on', x === b));
+    $('#x-von').value = `${b.dataset.y}-01-01`; $('#x-bis').value = `${b.dataset.y}-12-31`; count();
+  }));
+  ['#x-von', '#x-bis'].forEach(id => $(id).addEventListener('change', count));
+  count();
+  $('#x-go').addEventListener('click', async () => {
+    const list = sel();
+    if (!list.length) { toast('Im Zeitraum ist kein Tier.'); return; }
+    toast('ZIP wird erstellt …');
+    const von = $('#x-von').value, bis = $('#x-bis').value;
+    const blob = await buildArchivZip(list);
+    const file = new File([blob], `Herdenmanager-Archiv_${von}_bis_${bis}.zip`, { type: 'application/zip' });
+    const r = await shareOrDownload(file, 'Archiv');
+    if (r === 'aborted') return;
+    toast(r === 'shared' ? 'ZIP übergeben' : 'ZIP gespeichert (Downloads)');
+    const nFiles = (await Promise.all(list.map(a => db.byIndex('photos', 'animalId', a.id)))).flat().length
+      + (await Promise.all(list.map(a => db.byIndex('files', 'animalId', a.id)))).flat().length;
+    if (nFiles && await confirmDlg(`Exportiert. Sollen die ${nFiles} Fotos und Belege dieser ${list.length} Tiere jetzt vom Handy entfernt werden, um Platz zu sparen? Tierdaten, Schlachtdaten und Kennzahlen bleiben in der App. Nur machen, wenn die ZIP-Datei sicher am PC liegt.`, 'Fotos und Belege entfernen', true)) {
+      for (const a of list) {
+        for (const p of await db.byIndex('photos', 'animalId', a.id)) await db.del('photos', p.id);
+        for (const x of await db.byIndex('files', 'animalId', a.id)) await db.del('files', x.id);
+        a.exportiert = todayIso();
+        await db.put('animals', a);
+      }
+      await reload();
+      toast('Fotos und Belege entfernt');
+    }
+  });
+}
+
+async function buildArchivZip(list) {
+  const files = [];
+  const head = ['Ohrmarke', 'Nr.', 'Name', 'Rolle', 'Geschlecht', 'Geburt', 'Rasse', 'Herkunft', 'Zugang', 'Mutter/Amme', 'Ammenkalb', 'Zukaufpreis (€)',
+    'Abgangsart', 'Abgangsdatum', 'Alter beim Abgang (Tage)', 'Kategorie', 'Warmgewicht (kg)', 'Kaltgewicht (kg)', 'Handelsklasse', 'Fettklasse',
+    'Preis netto (€/kg)', 'Wert netto (€)', 'Preis brutto (€/kg)', 'Wert brutto (€)', 'Gutschrift-Nr.', 'Händler', 'Verkaufsgewicht (kg)', 'Verkaufspreis (€)',
+    'Notiz Abgang', 'Notiz Tier', 'Ordner'];
+  const folder = a => safeName(`${shortOm(a.om)}_${a.name || 'ohne-Name'}`);
+  const rows = list.map(a => {
+    const ab = a.abgang || {}, s = ab.schlacht || {}, v = ab.verkauf || {};
+    const m = a.damId ? byId[a.damId] : null;
+    return [a.om, shortOm(a.om), a.name || '', ROLLEN[a.role] || a.role, sexText(a.sex), fmtDate(a.birth), a.breed || '',
+      a.origin === 'nachzucht' ? 'Nachzucht' : a.origin === 'zukauf' ? 'Zukauf' : '', fmtDate(a.zugang),
+      m ? m.om : a.motherOm || '', a.damType === 'amme' ? 'ja' : '', a.ammePreis ? Number(a.ammePreis) : '',
+      ab.art || '', fmtDate(ab.datum), a.birth && ab.datum ? daysBetween(a.birth, ab.datum) : '', s.kategorie || '', s.warmG ?? '', s.kaltG ?? '',
+      s.hk || '', s.fk || '', s.preisKg ?? '', s.wert ?? '', s.bruttoKg ?? '', s.bruttoWert ?? '', s.nummer || '',
+      v.haendler || '', v.gewicht ?? '', v.preis ?? '', ab.notiz || '', a.notiz || '', folder(a)];
+  });
+  files.push({ name: 'Tiere.csv', data: toCsv(head, rows) });
+  const ids = new Set(list.map(a => a.id));
+  const evs = events.filter(e => ids.has(e.animalId)).sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+  files.push({ name: 'Ereignisse.csv', data: toCsv(['Ohrmarke', 'Name', 'Datum', 'Ereignis', 'Wartezeit (Tage)', 'Betrag (€)', 'Notiz'],
+    evs.map(e => { const a = byId[e.animalId]; return [a.om, a.name || '', fmtDate(e.date), eventTitle(e), e.wartezeit || '', e.betrag ? Number(e.betrag) : '', e.note || '']; })) });
+  const notes = (await Promise.all(list.map(a => db.byIndex('notes', 'animalId', a.id)))).flat();
+  files.push({ name: 'Notizen.csv', data: toCsv(['Ohrmarke', 'Name', 'Datum', 'Notiz'], notes.map(n => { const a = byId[n.animalId]; return [a.om, a.name || '', fmtDate(n.date), n.text]; })) });
+  for (const a of list) {
+    const dir = folder(a);
+    const photos = (await db.byIndex('photos', 'animalId', a.id)).sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+    photos.forEach((p, i) => { if (p.blob) files.push({ name: `${dir}/Foto_${p.date || 'ohne-Datum'}_${i + 1}.jpg`, data: p.blob }); });
+    const belege = await db.byIndex('files', 'animalId', a.id);
+    belege.forEach((x, i) => {
+      const ext = (x.name.match(/\.[a-z0-9]{2,4}$/i) || [x.type === 'application/pdf' ? '.pdf' : '.jpg'])[0];
+      if (x.blob) files.push({ name: `${dir}/${x.kind === 'abrechnung' ? 'Abrechnung' : 'Beleg'}_${x.date || ''}_${i + 1}${ext}`, data: x.blob });
+    });
+  }
+  return makeZip(files);
 }
 
 // ---------- Start ----------

@@ -20,7 +20,7 @@
     "enctype": "multipart/form-data",
     "params": {
       "files": [
-        { "name": "file", "accept": ["text/csv", ".csv", "text/plain", ".txt", "text/comma-separated-values", "application/vnd.ms-excel"] }
+        { "name": "file", "accept": ["text/csv", ".csv", "text/plain", ".txt", "text/comma-separated-values", "application/vnd.ms-excel", "application/pdf", ".pdf"] }
       ]
     }
   }
