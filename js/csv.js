@@ -120,13 +120,16 @@ export function parseRdvCsv(text) {
 // Erste Zeile „Herdenmanager-Nachtrag“, danach Kopfzeile Ohrmarke;Name;Art;Datum;Wert;Notiz
 // Arten: TU (Wert positiv/negativ), Belegung (Wert „geschätzt“ möglich, Notiz = Stier/Herkunft),
 // Kalbung, Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin,
-// Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel)
+// Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel),
+// Tier (neues Tier, Datum = Geburt, Wert z. B. „Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=29.03.2026“),
+// Abgang (Wert = Schlachtung / Verkauf zur Weitermast / Verendung / Sonstiges, Notiz)
 export function isNachtragCsv(text) {
   return /^\s*"?herdenmanager-nachtrag/i.test(text);
 }
 
 const NACH_ARTEN = { tu: 'tu', trachtigkeitsuntersuchung: 'tu', trächtigkeitsuntersuchung: 'tu', belegung: 'belegung', kalbung: 'kalbung',
-  brunst: 'brunst', kastration: 'kastration', schlachttermin: 'schlachttermin', schlachtung: 'schlachttermin', behandlung: 'behandlung' };
+  brunst: 'brunst', kastration: 'kastration', schlachttermin: 'schlachttermin', schlachtung: 'schlachttermin', behandlung: 'behandlung',
+  tier: 'tier', neuestier: 'tier', abgang: 'abgang' };
 
 export function parseNachtragCsv(text) {
   const lines = text.split(/\r?\n/).filter(l => l.trim() !== '').slice(1);
