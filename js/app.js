@@ -1777,7 +1777,7 @@ function reproHtml(a) {
       const diff = daysBetween(todayIso(), st.zielDate);
       facts.push(['Belegung', `ab ${fmtDate(st.belegAbDate)}, Zieltag ${fmtDate(st.zielDate)} <span class="${diff < 0 ? 'warn-text' : 'muted'}">(${diff >= 0 ? 'in ' + diff : Math.abs(diff) + ' Tage vorbei,'} ${diff >= 0 ? 'Tagen' : 'ZKZ wird länger'})</span>`]);
     }
-    if (st.nextBrunst && !a.keineBelegung) facts.push([st.status === 'belegt' ? 'Nachstieren möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
+    if (st.nextBrunst && !a.keineBelegung) facts.push([st.status === 'belegt' ? 'Nachstieren möglich am' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
     if (st.zkzLast !== null) facts.push(['Zwischenkalbezeit', `zuletzt ${st.zkzLast} Tage${st.zkz.length > 1 ? `, Ø ${st.zkzAvg} Tage (${st.zkz.length}×)` : ''}`]);
     if (st.versucheAvg !== null) facts.push(['Belegungen je Trächtigkeit', `Ø ${st.versucheAvg.toFixed(1).replace('.', ',')}`]);
     if (st.fruchtbBehGesamt) facts.push(['Fruchtbarkeitsbehandlungen', `${st.fruchtbBehZyklus} seit Kalbung, ${st.fruchtbBehGesamt} gesamt`]);
