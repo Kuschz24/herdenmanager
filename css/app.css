@@ -218,3 +218,19 @@ h3.sec { margin: 16px 4px 6px; }
 .udder { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 280px; margin: 8px auto; }
 .udder button { min-height: 56px; border-radius: 14px; border: 2px solid var(--green); background: #e1f0e3; color: var(--text); font: inherit; font-weight: 700; font-size: 17px; }
 .udder button.lost { background: #fde2e0; border-color: var(--red); color: var(--red); }
+
+/* Etappe 4: Futter */
+.ftab { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
+.ftab td { padding: 6px 2px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ftab td.r { text-align: right; white-space: nowrap; font-weight: 700; }
+.ftab tr.sum td { border-bottom: none; font-weight: 700; }
+.chips.wrap { flex-wrap: wrap; }
+.chips.wrap .chip { flex: 1 1 40%; }
+.form fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.form fieldset legend { color: var(--green-d); font-weight: 700; padding: 0 4px; }
+.feld-line, .beleg-line { display: flex; gap: 6px; margin-bottom: 6px; }
+.feld-line input { min-height: 46px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); font: inherit; min-width: 0; }
+.feld-line input[data-k="name"] { flex: 3; }
+.feld-line input[data-k="ha"] { flex: 1; }
+.feld-line .btn, .beleg-line .btn-danger-outline { flex: none; }
+.beleg-line .btn:first-child { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

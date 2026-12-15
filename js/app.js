@@ -1,4 +1,5 @@
-// Herdenmanager – Etappe 3: Schlachtplanung, Schlachtabrechnung, Archiv-Export
+// Herdenmanager – Etappe 4: Futter und Lohnunternehmer (Ernte, Zukauf, Verkauf, Jahresliste)
+// Etappe 3: Schlachtplanung, Schlachtabrechnung, Archiv-Export
 // Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
 // Etappe 2: Fruchtbarkeit (Brunst, Belegung, TU, Kalbung, ZKZ), Behandlungen mit Wartezeit, Kastration, Termine
 import * as db from './db.js';
@@ -10,8 +11,9 @@ import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBa
 import { planCalf, datumWarnungen, mehrereKaelber, sammelVorschlaege, wochentagName, addYears } from './schlacht.js';
 import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
+import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '3.1.0';
+export const APP_VERSION = '4.0.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -31,6 +33,11 @@ let archFilter = { text: '', von: '', bis: '', kuh: '', order: 'neu' };
 let importState = null;
 let rdvState = null;
 let nachState = null;
+let futter = [];
+let felderMeta = {};
+let preiseMeta = {};
+let futterSet = { ...FUTTER_DEFAULTS };
+let futterYear = null;
 
 // ---------- Daten ----------
 async function reload() {
@@ -39,6 +46,16 @@ async function reload() {
   events = await db.getAll('events');
   settings = { ...DEFAULTS, ...(await db.getMeta('repro', {})) };
   doneTermine = await db.getMeta('termineErledigt', {});
+  futter = await db.getAll('futter');
+  felderMeta = await db.getMeta('feldstuecke', {});
+  preiseMeta = await db.getMeta('ballenpreise', {});
+  futterSet = { ...FUTTER_DEFAULTS, ...(await db.getMeta('futterSet', {})) };
+}
+
+// Alle Termine: Tiere (Fruchtbarkeit, Kälber, Wartezeiten) und Zahlungs-Erinnerungen aus dem Futter-Bereich
+function allTermine() {
+  return buildTermine(animals, events, settings).concat(futterTermine(futter, preiseMeta, futterSet))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 const active = () => animals.filter(a => a.status !== 'archiv');
@@ -223,12 +240,14 @@ function route() {
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
   const navName = name === 'tier' || name === 'start' ? 'tiere' : ['kalbeliste', 'sammeltu', 'schlachtplan'].includes(name) ? 'termine'
-    : ['abrechnung', 'archivexport'].includes(name) ? 'archiv' : name;
+    : ['abrechnung', 'archivexport'].includes(name) ? 'archiv' : ['felder', 'futterexport'].includes(name) ? 'futter'
+    : ['buchungen', 'import', 'sicherung', 'einstellungen'].includes(name) ? 'mehr' : name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
     import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu,
-    schlachtplan: viewSchlachtplan, abrechnung: viewAbrechnung, archivexport: viewArchivExport };
+    schlachtplan: viewSchlachtplan, abrechnung: viewAbrechnung, archivexport: viewArchivExport,
+    futter: viewFutter, felder: viewFelder, futterexport: viewFutterExport };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
 
@@ -238,9 +257,10 @@ function setTitle(t) { $('#title').textContent = t; }
 // Letzte Buchungen (früher Startseite): die zuletzt erfassten Einträge
 async function viewBuchungen() {
   setTitle('Letzte Buchungen');
+  const back = '<a class="back" href="#/mehr">‹ Mehr</a>';
   const count = await db.getMeta('recentCount', 5);
   const recent = await recentEntries(count);
-  main().innerHTML = `
+  main().innerHTML = `${back}
     <div class="list" id="recent">${recent.length ? recent.map(recentHtml).join('') :
       '<p class="muted">Noch keine Einträge.</p>'}</div>
     <p class="muted small">Es werden die letzten ${count} Einträge gezeigt. Anzahl unter Mehr → Einstellungen.</p>`;
@@ -252,7 +272,7 @@ async function fillStrip() {
   const el = $('#strip');
   if (!el) return;
   const items = [];
-  const { overdue, list } = termineInRange(buildTermine(animals, events, settings), doneTermine, 'heute');
+  const { overdue, list } = termineInRange(allTermine(), doneTermine, 'heute');
   if (overdue.length || list.length) {
     const parts = [];
     if (list.length) parts.push(`${list.length} ${list.length === 1 ? 'Termin' : 'Termine'} heute`);
@@ -310,13 +330,14 @@ async function recentEntries(limit) {
   return out;
 }
 
-const KIND_ICON = { tier: '🐄', notiz: '📝', foto: '📷', import: '📥', abgang: '📦', ereignis: '📅' };
+const KIND_ICON = { tier: '🐄', notiz: '📝', foto: '📷', import: '📥', abgang: '📦', ereignis: '📅', futter: '🌾' };
 
 function recentHtml(j) {
   const a = j.animalId ? byId[j.animalId] : null;
   let text = j.label;
   if (j.kind === 'notiz' && j.ref) text = `Notiz: ${j.ref.text.slice(0, 60)}${j.ref.text.length > 60 ? '…' : ''}`;
   if (j.kind === 'ereignis' && j.ref) text = `${eventTitle(j.ref)} · ${fmtDate(j.ref.date)}`;
+  if (j.kind === 'futter' && j.ref) text = `${futterTitle(j.ref)} · ${fmtDate(j.ref.date)}`;
   return `<button class="row" data-j="${esc(j.id)}">
     <span class="row-icon">${KIND_ICON[j.kind] || '•'}</span>
     <span class="row-main"><b>${esc(a ? (a.name || shortOm(a.om)) : text)}</b>
@@ -329,6 +350,8 @@ async function openRecent(j) {
   if (j.refStore === 'notes') return editNote(j.ref, () => route());
   if (j.refStore === 'photos') return showPhoto(j.ref, () => route());
   if (j.refStore === 'events') return editEvent(j.ref, () => route());
+  if (j.refStore === 'futter') return editFutter(j.ref, () => route());
+  if (j.kind === 'futter') { location.hash = '#/futter'; return; }
   if (j.animalId) { location.hash = '#/tier/' + encodeURIComponent(j.animalId); return; }
   if (j.kind === 'import') location.hash = '#/tiere';
 }
@@ -994,6 +1017,7 @@ async function viewMehr() {
   const last = await lastBackup();
   main().innerHTML = `
     <div class="list">
+      <a class="row" href="#/buchungen"><span class="row-icon">🕘</span><span class="row-main"><b>Letzte Buchungen</b><small>die zuletzt erfassten Einträge aus allen Bereichen, antippen zum Ändern</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/import"><span class="row-icon">📥</span><span class="row-main"><b>Listen importieren (AMA / RDV)</b><small>AMA-Tierliste und RDV-Liste einlesen oder abgleichen, einzeln oder beide zusammen, auch Nachtrag-Dateien</small></span><span class="row-go">›</span></a>
       <button class="row" id="pdf"><span class="row-icon">📄</span><span class="row-main"><b>Tierliste als PDF</b><small>tagesaktuell, zum Drucken oder Teilen</small></span><span class="row-go">›</span></button>
       <a class="row" href="#/sicherung"><span class="row-icon">💾</span><span class="row-main"><b>Datensicherung</b><small>${last ? 'Letzte Sicherung: ' + fmtDateTime(last) : 'Noch keine Sicherung'}</small></span><span class="row-go">›</span></a>
@@ -1004,7 +1028,7 @@ async function viewMehr() {
       <a class="row" href="#/archivexport"><span class="row-icon">🗜</span><span class="row-main"><b>Archiv exportieren (ZIP)</b><small>Tabellen, Fotos und Abrechnungen je Jahr oder Zeitraum, für den PC</small></span><span class="row-go">›</span></a>
       <a class="row" href="#/einstellungen"><span class="row-icon">⚙️</span><span class="row-main"><b>Einstellungen</b></span><span class="row-go">›</span></a>
     </div>
-    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 3. Alle Daten liegen nur auf diesem Handy.</p>`;
+    <p class="muted small">Herdenmanager Version ${APP_VERSION} · Etappe 4. Alle Daten liegen nur auf diesem Handy.</p>`;
   $('#pdf').addEventListener('click', makePdf);
 }
 
@@ -1019,7 +1043,7 @@ async function makePdf() {
     stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events), isKastriert,
     zitzenText: c => { const n = zitzenAnzahl(c); if (!c.zitzenLage && (c.zitzen == null || c.zitzen === '')) return ''; const w = ZITZEN.filter(z => c.zitzenLage && !c.zitzenLage[z]); return w.length ? `${n} (${w.join(', ')} fehlt)` : String(n); },
     schlachtVorschlag: k => { const p = planOf(k); return p.proposal ? `Vorschlag ${fmtDate(p.proposal)}` : ''; },
-    nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
+    nextTermin: (() => { const all = allTermine(); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
   const r = await shareOrDownload(file, 'Tierliste');
@@ -1123,6 +1147,8 @@ async function viewEinstellungen() {
       <h3>Schlachtplanung</h3>
       <label>Schlachttag<select name="r_schlachtWochentag">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${Number(settings.schlachtWochentag) === n ? 'selected' : ''}>${wochentagName(n)}</option>`).join('')}</select></label>
       ${SCHLACHT_FIELDS.map(([k, l, min, max]) => `<label>${l}<input type="number" name="r_${k}" min="${min}" max="${max}" inputmode="numeric" value="${settings[k]}"></label>`).join('')}
+      <h3>Futter</h3>
+      <label>An offene Zahlungen (Lohnunternehmer, Zukauf, Verkauf) erinnern nach … Tagen<input type="number" name="zahlTage" min="1" max="365" inputmode="numeric" value="${futterSet.zahlTage}"></label>
       <button class="btn btn-primary btn-block">Speichern</button>
     </form>
     <div class="card"><h3>Speicher</h3>
@@ -1139,6 +1165,7 @@ async function viewEinstellungen() {
     SCHLACHT_FIELDS.forEach(([k, , min, max]) => { const v = Number(f.get('r_' + k)); r[k] = Math.max(min, Math.min(max, Number.isFinite(v) && f.get('r_' + k) !== '' ? v : DEFAULTS[k])); });
     r.schlachtWochentag = Number(f.get('r_schlachtWochentag')) || DEFAULTS.schlachtWochentag;
     await db.setMeta('repro', r);
+    await db.setMeta('futterSet', { zahlTage: Math.max(1, Math.min(365, Number(f.get('zahlTage')) || FUTTER_DEFAULTS.zahlTage)) });
     await reload();
     toast('Einstellungen gespeichert');
     viewEinstellungen();
@@ -2088,7 +2115,7 @@ function editEvent(ev, after) {
 // ---------- Termine ----------
 const RANGE_LABEL = { heute: 'Heute', morgen: 'Morgen', woche: '7 Tage', monat: '30 Tage' };
 const ACTION_LABEL = { belegung: '💉 Belegung eintragen', tu: '🔍 TU eintragen', kalbung: '🐣 Kalbung eintragen', brunst: '💗 Brunst eintragen', kastration: '✂️ Kastration eintragen',
-  schlachtplan: '🚚 Zur Schlachtplanung', abgang: '📦 Geschlachtet: Abrechnung / Abgang eintragen' };
+  schlachtplan: '🚚 Zur Schlachtplanung', futter: '🌾 Zum Futter: bezahlt eintragen', abgang: '📦 Geschlachtet: Abrechnung / Abgang eintragen' };
 
 function terminRowHtml(t, today) {
   const a = t.animalId ? byId[t.animalId] : null;
@@ -2100,11 +2127,11 @@ function terminRowHtml(t, today) {
 }
 
 function termIcon(t) {
-  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚', 'schlacht-planen': '🗓', 'zwei-kaelber': '👥' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚', 'schlacht-planen': '🗓', 'zwei-kaelber': '👥', zahlung: '💶' }[t.kind] || '📅';
 }
 
 function currentTermine() {
-  const all = buildTermine(animals, events, settings);
+  const all = allTermine();
   return { all, ...termineInRange(all, doneTermine, termRange) };
 }
 
@@ -2123,7 +2150,7 @@ function viewTermine() {
     ${Object.keys(groups).length ? Object.entries(groups).map(([d, l]) => `<h3 class="sec">${dayHead(d)}</h3><div class="list">${l.map(t => terminRowHtml(t, today)).join('')}</div>`).join('')
       : `<p class="muted">${termRange === 'heute' ? 'Heute steht nichts an.' : 'In diesem Zeitraum steht nichts an.'}</p>`}
     <div class="btn-row"><button class="btn" id="t-pdf">📄 Als PDF</button><a class="btn" href="#/kalbeliste">🐣 Kalbeliste</a><a class="btn" href="#/schlachtplan">🚚 Schlachtplanung</a></div>
-    <p class="muted small">Termine entstehen von selbst aus Kalbungen, Belegungen, TUs, Behandlungen und Kälbern. Abstände unter Mehr → Einstellungen.</p>
+    <p class="muted small">Termine entstehen von selbst aus Kalbungen, Belegungen, TUs, Behandlungen, Kälbern und offenen Futter-Zahlungen. Abstände unter Mehr → Einstellungen.</p>
     <button class="fab" id="add-term" aria-label="Eigenen Termin anlegen">＋</button>`;
   $$('[data-range]').forEach(c => c.addEventListener('click', () => { termRange = c.dataset.range; viewTermine(); }));
   $$('[data-t]').forEach(b => b.addEventListener('click', () => openTermin(all.find(t => t.key === b.dataset.t))));
@@ -2149,7 +2176,8 @@ function openTermin(t) {
     if ($('#t-take', wrap)) $('#t-take', wrap).addEventListener('click', () => { close(); takeVorschlag(a, planOf(a).proposal, '', back); });
     if ($('#t-do', wrap)) $('#t-do', wrap).addEventListener('click', () => {
       close();
-      if (t.action === 'schlachtplan') location.hash = '#/schlachtplan';
+      if (t.action === 'futter') location.hash = '#/futter';
+      else if (t.action === 'schlachtplan') location.hash = '#/schlachtplan';
       else if (t.action === 'abgang') editAbgang(a);
       else editEvent({ animalId: t.animalId, type: t.action }, back);
     });
@@ -2582,7 +2610,6 @@ function findByOm(om) {
   return hits.length === 1 ? hits[0] : null;
 }
 
-const euro = v => v === null || v === undefined ? '–' : `${Number(v).toLocaleString('de-AT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const kg = v => v === null || v === undefined ? '' : `${Number(v).toLocaleString('de-AT', { maximumFractionDigits: 1 })} kg`;
 
 function schlachtKurz(s) {
@@ -2760,6 +2787,443 @@ async function buildArchivZip(list) {
     });
   }
   return makeZip(files);
+}
+
+// ---------- Futter und Lohnunternehmer (Etappe 4) ----------
+function futterYears() {
+  const ys = new Set([todayIso().slice(0, 4)]);
+  futter.forEach(r => r.date && ys.add(yearOf(r)));
+  Object.keys(felderMeta).forEach(y => ys.add(y));
+  return [...ys].sort().reverse();
+}
+
+function yearChips(cur, attr = 'data-fy') {
+  const ys = futterYears().slice(0, 4);
+  if (!ys.includes(cur)) ys.push(cur);
+  return `<div class="chips">${ys.map(y => `<button class="chip ${y === cur ? 'on' : ''}" ${attr}="${y}">${y}</button>`).join('')}</div>`;
+}
+
+function futterRowHtml(r) {
+  const b = betragOf(r, preiseMeta);
+  let sub = [fmtDate(r.date)];
+  if (r.typ === 'ernte') {
+    const f = felderOf(r, felderMeta);
+    if (f.length) sub.push(f.map(x => x.name).join(' + '));
+    if (r.lager) sub.push('Lager: ' + r.lager);
+    if ((r.qualitaet || []).length) sub.push(r.qualitaet.join(', '));
+  }
+  if (r.typ === 'zukauf' && r.groesse) sub.push(r.groesse);
+  sub.push(b === null ? 'Ballenpreis fehlt' : (r.typ === 'lu' && r.richtung === 'bekomme' ? '+ ' : '') + euro(b));
+  const paid = r.typ === 'verkauf' ? (r.bezahlt ? badge('Geld erhalten', 'b-ok') : badge('Geld offen', 'b-stop'))
+    : r.typ === 'lu' && r.richtung === 'bekomme' ? (r.bezahlt ? badge('erhalten', 'b-ok') : badge('offen', 'b-stop'))
+    : r.bezahlt ? badge('bezahlt', 'b-ok') : badge('offen', 'b-stop');
+  return `<button class="row" data-fid="${esc(r.id)}"><span class="row-icon">${TYP[r.typ].icon}</span>
+    <span class="row-main"><b>${esc(futterTitle(r).replace(/^(Ernte|Zukauf|Verkauf|LU): /, ''))}</b> ${paid}<small>${esc(sub.join(' · '))}</small></span><span class="row-go">›</span></button>`;
+}
+
+function viewFutter(arg) {
+  const y = arg || futterYear || todayIso().slice(0, 4);
+  futterYear = y;
+  setTitle('Futter');
+  const list = futter.filter(r => yearOf(r) === y);
+  const s = jahresSumme(list, preiseMeta, felderMeta);
+  const offen = offenLu(futter, preiseMeta);
+  const offenZuk = futter.filter(r => r.typ === 'zukauf' && !r.bezahlt);
+  const offenVer = futter.filter(r => r.typ === 'verkauf' && !r.bezahlt);
+  const sec = (typ, title) => {
+    const l = list.filter(r => r.typ === typ).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return l.length ? `<h3 class="sec">${title} (${l.length})</h3><div class="list">${l.map(futterRowHtml).join('')}</div>` : '';
+  };
+  const artZeilen = Object.entries(s.artSchnitt).sort().map(([k, n]) => { const [art, sch] = k.split('|'); return `<tr><td>${esc(art)}${sch ? ` · ${sch}. Schnitt` : ''}</td><td class="r">${n} Ballen</td></tr>`; }).join('');
+  main().innerHTML = `
+    ${yearChips(y)}
+    ${offen.items.length ? `<div class="card warn"><p><b>Beim Lohnunternehmer offen: ${offen.ballen ? offen.ballen + ' Ballen · ' : ''}${euro(offen.betrag)}</b>${offen.ohnePreis ? '<br><span class="small">Bei einigen Ernten fehlt noch der Ballenpreis.</span>' : ''}<br><span class="small">ältester Posten vom ${fmtDate(offen.oldest)}</span></p>
+      <button class="btn btn-primary btn-block" id="f-pay">✓ Bezahlt eintragen</button></div>` : ''}
+    ${offenZuk.length || offenVer.length ? `<div class="card warn">${offenZuk.length ? `<p>Zukauf noch nicht bezahlt: <b>${offenZuk.length} ${offenZuk.length === 1 ? 'Buchung' : 'Buchungen'}</b></p>` : ''}${offenVer.length ? `<p>Verkauf, Geld noch offen: <b>${offenVer.length} ${offenVer.length === 1 ? 'Buchung' : 'Buchungen'}</b></p>` : ''}<p class="small muted">Zum Abhaken die Buchung antippen.</p></div>` : ''}
+    <div class="card">
+      <h3>Übersicht ${y}</h3>
+      ${s.ernteBallen ? `<table class="ftab">${artZeilen}<tr class="sum"><td>Eigene Ernte gesamt</td><td class="r">${s.ernteBallen} Ballen</td></tr></table>
+        <p>Lohnunternehmer: <b>${euro(s.luGesamt)}</b> · bezahlt ${euro(s.luBezahlt)} · offen ${euro(s.luOffen)}</p>
+        ${s.ohnePreis.length ? `<p class="warn-text small">Ballenpreis ${y} fehlt für: ${esc(s.ohnePreis.join(', '))}. <a href="#/felder/${y}">Jetzt eintragen ›</a></p>` : ''}`
+        : '<p class="muted">Noch keine Ernte in diesem Jahr.</p>'}
+      ${s.sonstZahle || s.sonstBekomme ? `<p>LU sonstiges: ${euro(s.sonstZahle)}${s.sonstBekomme ? ` · Gutschriften ${euro(s.sonstBekomme)}` : ''}${s.sonstOffen ? ` · offen ${euro(s.sonstOffen)}` : ''}</p>` : ''}
+      ${s.zukBallen ? `<p>Zukauf: <b>${s.zukBallen} Ballen · ${euro(s.zukBetrag)}</b><br><span class="small">${Object.entries(s.zukArt).map(([a, z]) => `${esc(a)} ${z.ballen}`).join(' · ')}</span></p>` : ''}
+      ${s.verBallen ? `<p>Verkauf: <b>${s.verBallen} Ballen · ${euro(s.verBetrag)}</b></p>` : ''}
+    </div>
+    ${s.gruppen.length ? `<div class="card"><h3>Ballen je Feldstück ${y}</h3><table class="ftab">${s.gruppen.map(g => `<tr><td>${esc(g.name)}${g.ha ? ` <span class="muted small">(${String(Math.round(g.ha * 100) / 100).replace('.', ',')} ha)</span>` : ''}<br><span class="small muted">${Object.entries(g.arten).map(([a, n]) => `${esc(a)} ${n}`).join(' · ')}</span></td><td class="r">${g.gesamt}</td></tr>`).join('')}</table></div>` : ''}
+    <div class="btn-row"><button class="btn" id="f-zuk">🛒 Zukauf</button><button class="btn" id="f-ver">💶 Verkauf</button><button class="btn" id="f-lu">🧾 LU sonstiges</button></div>
+    ${sec('ernte', 'Ernten')}${sec('zukauf', 'Zukauf')}${sec('verkauf', 'Verkauf')}${sec('lu', 'Lohnunternehmer sonstiges')}
+    <div class="list" style="margin-top:14px">
+      <a class="row" href="#/felder/${y}"><span class="row-icon">🗺</span><span class="row-main"><b>Feldstücke und Ballenpreise ${y}</b><small>${feldListe(felderMeta, y).list.length} Feldstücke · Preise je Ballen des Lohnunternehmers</small></span><span class="row-go">›</span></a>
+      <a class="row" href="#/futterexport/${y}"><span class="row-icon">📤</span><span class="row-main"><b>Jahresliste ${y} (PDF, CSV, ZIP)</b><small>Ernte, Zukauf und Verkauf für Claude am PC und zum Archivieren</small></span><span class="row-go">›</span></a>
+    </div>
+    <button class="fab" id="f-add" aria-label="Ernte eintragen">＋</button>`;
+  $$('[data-fy]').forEach(b => b.addEventListener('click', () => { location.hash = '#/futter/' + b.dataset.fy; }));
+  $$('[data-fid]').forEach(b => b.addEventListener('click', () => editFutter(futter.find(r => r.id === b.dataset.fid), () => viewFutter(y))));
+  const neu = typ => {
+    const d = y === todayIso().slice(0, 4) ? todayIso() : `${y}-12-31`;
+    editFutter({ typ, date: d }, () => viewFutter(y));
+  };
+  $('#f-add').addEventListener('click', () => neu('ernte'));
+  $('#f-zuk').addEventListener('click', () => neu('zukauf'));
+  $('#f-ver').addEventListener('click', () => neu('verkauf'));
+  $('#f-lu').addEventListener('click', () => neu('lu'));
+  if ($('#f-pay')) $('#f-pay').addEventListener('click', () => markLuPaid(() => viewFutter(y)));
+}
+
+// Mehrere offene Posten beim Lohnunternehmer auf einmal als bezahlt eintragen
+function markLuPaid(after) {
+  const { items } = offenLu(futter, preiseMeta);
+  modal(`<h2>✓ Lohnunternehmer bezahlt</h2>
+    <form id="pf" class="form">
+      <label>Bezahlt am<input type="date" name="am" value="${todayIso()}" required></label>
+      <p class="muted small">Bezahlte Posten anhaken:</p>
+      ${items.map(r => { const b = betragOf(r, preiseMeta); return `<label class="check-line"><input type="checkbox" name="id" value="${esc(r.id)}"> <span>${fmtDate(r.date)} · ${esc(futterTitle(r).replace(/^(Ernte|LU): /, ''))} · ${b === null ? 'Preis fehlt' : euro(b)}</span></label>`; }).join('')}
+      <button type="button" class="btn btn-block" id="p-all">Alle anhaken</button>
+      <div class="btn-row"><button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
+    </form>`, (wrap, close) => {
+    $('#p-all', wrap).addEventListener('click', () => $$('input[name="id"]', wrap).forEach(c => { c.checked = true; }));
+    $('#pf', wrap).addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const ids = f.getAll('id');
+      if (!ids.length) { toast('Nichts angehakt.'); return; }
+      for (const id of ids) {
+        const r = futter.find(x => x.id === id);
+        r.bezahlt = true; r.bezahltAm = f.get('am'); r.updated = Date.now();
+        await db.put('futter', r);
+      }
+      await db.journal('futter', null, null, null, `${ids.length} ${ids.length === 1 ? 'Posten' : 'Posten'} beim Lohnunternehmer bezahlt`);
+      await reload();
+      close();
+      toast('Als bezahlt eingetragen');
+      after && after();
+    });
+  });
+}
+
+function dtFields(key, label, v, required = false) {
+  v = v || {};
+  return `<div class="two"><label>${label}${required ? '' : ' (optional)'}<input type="date" name="${key}_d" value="${esc(v.date || '')}" ${required ? 'required' : ''}></label>
+    <label>Uhrzeit (optional)<input type="time" name="${key}_t" value="${esc(v.time || '')}"></label></div>`;
+}
+
+function segHtml(name, values, cur) {
+  return `<input type="hidden" name="${name}" value="${esc(cur ?? '')}"><div class="seg seg-text" data-seg="${name}">${values.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(cur) === String(v) ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+}
+
+function bindSegs(wrap, onChange) {
+  $$('[data-seg]', wrap).forEach(seg => $$('button', seg).forEach(b => b.addEventListener('click', () => {
+    $$('button', seg).forEach(x => x.classList.toggle('on', x === b));
+    $(`input[name="${seg.dataset.seg}"]`, wrap).value = b.dataset.v;
+    onChange && onChange(seg.dataset.seg, b.dataset.v);
+  })));
+}
+
+async function editFutter(r, after) {
+  if (!r) return;
+  const isNew = !r.id;
+  const y = (r.date || todayIso()).slice(0, 4);
+  const yearList = futter.filter(x => yearOf(x) === y && x.typ === 'ernte' && x.id !== r.id).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const partners = typ => [...new Set(futter.filter(x => x.typ === typ && x.partner).map(x => x.partner))];
+  const belege = r.id ? (await db.getAll('files')).filter(x => x.futterId === r.id) : [];
+  let fields = '';
+  if (r.typ === 'ernte') {
+    const last = yearList[0];
+    const art = r.art || (last ? last.art : 'Silo');
+    const schnitt = r.schnitt || (last ? last.schnitt : 1);
+    const felder = feldListe(felderMeta, y).list;
+    const sel = new Set(r.felder || []);
+    fields = `
+      ${dtFields('pressen', 'Pressen (Datum)', { date: r.date || todayIso(), time: r.time }, true)}
+      <label>Ballenart</label>${segHtml('art', ERNTE_ARTEN.map(a => [a, a]), art)}
+      <label>Schnitt</label>${segHtml('schnitt', [1, 2, 3, 4].map(n => [n, n + '.']), schnitt)}
+      <label>Anzahl Ballen<input type="number" name="anzahl" min="1" max="9999" inputmode="numeric" required value="${esc(r.anzahl ?? '')}"></label>
+      <p class="muted small" id="f-cost"></p>
+      <fieldset><legend>Feldstücke</legend>
+        ${felder.length ? felder.map(f => `<label class="check-line"><input type="checkbox" name="feld" value="${esc(f.id)}" ${sel.has(f.id) ? 'checked' : ''}> <span>${esc(f.name)}${f.ha ? ` <span class="muted small">${String(f.ha).replace('.', ',')} ha</span>` : ''}</span></label>`).join('')
+          : `<p class="muted small">Für ${y} sind noch keine Feldstücke angelegt. <a href="#/felder/${y}">Feldstücke anlegen ›</a></p>`}
+      </fieldset>
+      <label>Lagerort (optional)<input name="lager" value="${esc(r.lager)}" placeholder="z. B. 2. Haufen links, Markierung EL"></label>
+      <label>Futterqualität (optional)</label>
+      <div class="chips wrap" id="f-qual">${QUALITAET.map(q => `<button type="button" class="chip ${(r.qualitaet || []).includes(q) ? 'on' : ''}" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      ${dtFields('maehen', 'Mähen', r.maehen)}
+      ${dtFields('kreiseln', 'Kreiseln', r.kreiseln)}
+      ${dtFields('schwaden', 'Schwaden', r.schwaden)}`;
+  } else if (r.typ === 'zukauf') {
+    const art = r.art || 'Silo';
+    fields = `<label>Datum<input type="date" name="date" value="${esc(r.date || todayIso())}" required></label>
+      <label>Ballenart</label>${segHtml('art', ZUKAUF_ARTEN.map(a => [a, a]), art)}
+      <label>Form</label>${segHtml('form', [['rund', 'rund'], ['eckig', 'eckig']], r.form || (art === 'Stroh' ? 'eckig' : 'rund'))}
+      <label>Größe / Gewicht (optional)<input name="groesse" value="${esc(r.groesse)}" placeholder="z. B. klein, ca. 300 kg"></label>
+      <div class="two"><label>Anzahl Ballen<input type="number" name="anzahl" min="1" max="9999" inputmode="numeric" required value="${esc(r.anzahl ?? '')}"></label>
+        <label>Preis je Ballen (€)<input name="preis" inputmode="decimal" required value="${esc(r.preis ?? '')}"></label></div>
+      <p class="muted small" id="f-cost"></p>
+      <label>Verkäufer<input name="partner" list="f-partner" value="${esc(r.partner)}"></label>
+      <datalist id="f-partner">${partners('zukauf').map(p => `<option value="${esc(p)}">`).join('')}</datalist>`;
+  } else if (r.typ === 'verkauf') {
+    fields = `<label>Datum<input type="date" name="date" value="${esc(r.date || todayIso())}" required></label>
+      <label>Ballenart</label>${segHtml('art', VERKAUF_ARTEN.map(a => [a, a]), r.art || 'Silo')}
+      <div class="two"><label>Anzahl Ballen<input type="number" name="anzahl" min="1" max="9999" inputmode="numeric" required value="${esc(r.anzahl ?? '')}"></label>
+        <label>Preis je Ballen (€)<input name="preis" inputmode="decimal" required value="${esc(r.preis ?? '')}"></label></div>
+      <p class="muted small" id="f-cost"></p>
+      <label>Käufer<input name="partner" list="f-partner" value="${esc(r.partner)}"></label>
+      <datalist id="f-partner">${partners('verkauf').map(p => `<option value="${esc(p)}">`).join('')}</datalist>`;
+  } else {
+    fields = `<label>Datum<input type="date" name="date" value="${esc(r.date || todayIso())}" required></label>
+      <label>Was?<input name="text" required value="${esc(r.text)}" placeholder="z. B. Rechnung Ballen transportieren"></label>
+      ${segHtml('richtung', [['zahle', 'ich zahle'], ['bekomme', 'ich bekomme']], r.richtung || 'zahle')}
+      <label>Betrag (€)<input name="betrag" inputmode="decimal" required value="${esc(r.betrag ?? '')}"></label>`;
+  }
+  const paidLabel = r.typ === 'verkauf' || (r.typ === 'lu' && r.richtung === 'bekomme') ? 'Geld erhalten' : 'bezahlt';
+  modal(`<h2>${TYP[r.typ].icon} ${esc(TYP[r.typ].label)}${isNew ? '' : ' ändern'}</h2>
+    <form id="ff" class="form">
+      ${fields}
+      <label class="check-line"><input type="checkbox" name="bezahlt" ${r.bezahlt ? 'checked' : ''}> <span id="f-paidl">${paidLabel}</span></label>
+      <label id="f-am" ${r.bezahlt ? '' : 'style="display:none"'}>am<input type="date" name="bezahltAm" value="${esc(r.bezahltAm || todayIso())}"></label>
+      <label>Notiz (optional)<textarea name="note" rows="3">${esc(r.note)}</textarea></label>
+      ${r.typ !== 'ernte' ? `<div id="f-bel">${belege.map(x => `<div class="beleg-line"><button type="button" class="btn" data-bopen="${esc(x.id)}">🧾 ${esc(x.name)}</button><button type="button" class="btn btn-danger-outline" data-bdel="${esc(x.id)}">✕</button></div>`).join('')}</div>
+        <label>Beleg / Rechnung als Foto oder PDF (optional)<input type="file" name="beleg" accept="image/*,application/pdf"></label>` : ''}
+      <div class="btn-row">${isNew ? '' : '<button type="button" class="btn btn-danger-outline" id="fdel">Löschen</button>'}
+        <button type="button" class="btn" data-close="">Abbrechen</button><button class="btn btn-primary">Speichern</button></div>
+    </form>`, (wrap, close) => {
+    const cost = () => {
+      const el = $('#f-cost', wrap);
+      if (!el) return;
+      const anzahl = Number($('input[name="anzahl"]', wrap).value) || 0;
+      if (r.typ === 'ernte') {
+        const art = $('input[name="art"]', wrap).value;
+        const p = ballenPreis(preiseMeta, ($('input[name="pressen_d"]', wrap).value || todayIso()).slice(0, 4), art);
+        el.innerHTML = p === null ? `Ballenpreis für ${esc(art)} fehlt noch (Futter → Feldstücke und Ballenpreise).` : `Kosten Lohnunternehmer: ${anzahl} × ${euro(p)} = <b>${euro(anzahl * p)}</b>`;
+      } else {
+        const p = Number(String($('input[name="preis"]', wrap).value).replace(',', '.')) || 0;
+        el.innerHTML = anzahl && p ? `Summe: <b>${euro(anzahl * p)}</b>` : '';
+      }
+    };
+    bindSegs(wrap, (name, v) => {
+      if (name === 'art' && r.typ === 'zukauf' && v === 'Stroh') {
+        const seg = $('[data-seg="form"]', wrap);
+        $$('button', seg).forEach(x => x.classList.toggle('on', x.dataset.v === 'eckig'));
+        $('input[name="form"]', wrap).value = 'eckig';
+      }
+      if (name === 'richtung') $('#f-paidl', wrap).textContent = v === 'bekomme' ? 'Geld erhalten' : 'bezahlt';
+      cost();
+    });
+    $$('input[name="anzahl"], input[name="preis"], input[name="pressen_d"]', wrap).forEach(i => i.addEventListener('input', cost));
+    cost();
+    $$('#f-qual [data-q]', wrap).forEach(b => b.addEventListener('click', () => b.classList.toggle('on')));
+    $('input[name="bezahlt"]', wrap).addEventListener('change', e => { $('#f-am', wrap).style.display = e.target.checked ? '' : 'none'; });
+    $$('[data-bopen]', wrap).forEach(b => b.addEventListener('click', () => {
+      const x = belege.find(z => z.id === b.dataset.bopen);
+      shareOrDownload(new File([x.blob], x.name, { type: x.type }), x.name);
+    }));
+    $$('[data-bdel]', wrap).forEach(b => b.addEventListener('click', async () => {
+      const x = belege.find(z => z.id === b.dataset.bdel);
+      if (!await confirmDlg(`Beleg „${x.name}“ löschen?`, 'Löschen', true)) return;
+      await db.del('files', x.id);
+      b.parentElement.remove();
+    }));
+    $('#ff', wrap).addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const t = k => String(f.get(k) ?? '').trim();
+      const obj = { ...r, note: t('note'), bezahlt: f.get('bezahlt') === 'on' };
+      obj.bezahltAm = obj.bezahlt ? t('bezahltAm') || todayIso() : '';
+      const dtv = k => t(k + '_d') ? { date: t(k + '_d'), time: t(k + '_t') } : null;
+      if (r.typ === 'ernte') {
+        obj.date = t('pressen_d'); obj.time = t('pressen_t');
+        obj.art = t('art'); obj.schnitt = Number(t('schnitt')) || 1; obj.anzahl = Number(t('anzahl')) || 0;
+        const fl = feldListe(felderMeta, obj.date.slice(0, 4)).list;
+        obj.felder = f.getAll('feld');
+        obj.felderInfo = obj.felder.map(id => { const x = fl.find(z => z.id === id); return x ? { id, name: x.name, ha: x.ha } : { id, name: '?', ha: '' }; });
+        obj.lager = t('lager');
+        obj.qualitaet = $$('#f-qual .chip.on', wrap).map(b => b.dataset.q);
+        obj.maehen = dtv('maehen'); obj.kreiseln = dtv('kreiseln'); obj.schwaden = dtv('schwaden');
+        if (!obj.date || !obj.anzahl) return;
+      } else {
+        obj.date = t('date');
+        if (r.typ === 'lu') {
+          obj.text = t('text'); obj.richtung = t('richtung') || 'zahle'; obj.betrag = t('betrag').replace(',', '.');
+        } else {
+          obj.art = t('art'); obj.anzahl = Number(t('anzahl')) || 0; obj.preis = t('preis').replace(',', '.'); obj.partner = t('partner');
+          if (r.typ === 'zukauf') { obj.form = t('form'); obj.groesse = t('groesse'); }
+        }
+      }
+      const now = Date.now();
+      if (isNew) { obj.id = db.newId(); obj.created = now; }
+      obj.updated = now;
+      await db.put('futter', obj);
+      const file = f.get('beleg');
+      if (file && file.size) {
+        let blob = file, name = file.name || 'Beleg', type = file.type;
+        if (file.type.startsWith('image/')) { blob = await resizeImage(file, 1800); name = name.replace(/\.[a-z0-9]+$/i, '') + '.jpg'; type = 'image/jpeg'; }
+        await db.put('files', { id: db.newId(), futterId: obj.id, kind: 'futterbeleg', name, type, blob, date: obj.date, created: now });
+      }
+      await db.journal('futter', 'futter', obj.id, null, futterTitle(obj) + (isNew ? '' : ' (geändert)'));
+      await reload();
+      requestPersist();
+      close();
+      toast('Gespeichert');
+      after && after();
+    });
+    const d = $('#fdel', wrap);
+    if (d) d.addEventListener('click', async () => {
+      if (!await confirmDlg(`„${futterTitle(r)}“ vom ${fmtDate(r.date)} löschen?`, 'Löschen', true)) return;
+      await db.del('futter', r.id);
+      for (const x of belege) await db.del('files', x.id);
+      await reload();
+      close();
+      toast('Gelöscht');
+      after && after();
+    });
+  });
+}
+
+// Feldstücke (je Jahr) und Ballenpreise des Lohnunternehmers (je Jahr und Ballenart)
+function viewFelder(arg) {
+  const y = arg || futterYear || todayIso().slice(0, 4);
+  setTitle('Feldstücke ' + y);
+  const { list, from } = feldListe(felderMeta, y);
+  let rows = list.map(f => ({ ...f }));
+  const preise = preiseMeta[y] || {};
+  const prevY = String(Number(y) - 1);
+  const draw = () => {
+    const sum = rows.reduce((s, f) => s + (Number(String(f.ha).replace(',', '.')) || 0), 0);
+    $('#fl-rows').innerHTML = rows.map((f, i) => `<div class="feld-line"><input data-i="${i}" data-k="name" value="${esc(f.name)}" placeholder="Name">
+      <input data-i="${i}" data-k="ha" value="${esc(String(f.ha ?? '').replace('.', ','))}" inputmode="decimal" placeholder="ha"><button type="button" class="btn btn-danger-outline" data-del="${i}">✕</button></div>`).join('')
+      || '<p class="muted">Noch keine Feldstücke.</p>';
+    $('#fl-sum').textContent = rows.length ? `${rows.length} Feldstücke · ${String(Math.round(sum * 100) / 100).replace('.', ',')} ha` : '';
+    $$('#fl-rows input').forEach(inp => inp.addEventListener('input', () => { rows[inp.dataset.i][inp.dataset.k] = inp.value; }));
+    $$('#fl-rows [data-del]').forEach(b => b.addEventListener('click', async () => {
+      const f = rows[b.dataset.del];
+      const used = futter.filter(r => yearOf(r) === y && (r.felder || []).includes(f.id)).length;
+      if (used && !await confirmDlg(`„${f.name}“ steckt in ${used} ${used === 1 ? 'Ernte' : 'Ernten'} von ${y}. Trotzdem entfernen? Die Ernten behalten den Namen.`, 'Entfernen', true)) return;
+      rows.splice(b.dataset.del, 1); draw();
+    }));
+  };
+  main().innerHTML = `
+    <a class="back" href="#/futter/${y}">‹ Futter</a>
+    ${yearChips(y, 'data-ly')}
+    <div class="card form">
+      <h3>Feldstücke ${y}</h3>
+      ${from ? `<p class="muted small">Übernommen aus ${from}. Änderungen gelten nur für ${y}, alte Ernten behalten ihre Werte.</p>` : ''}
+      <p class="muted small">Name und Fläche in Hektar laut AMA-Mehrfachantrag.</p>
+      <div id="fl-rows"></div>
+      <p class="muted small" id="fl-sum"></p>
+      <button type="button" class="btn btn-block" id="fl-add">＋ Feldstück</button>
+      <button type="button" class="btn btn-primary btn-block" id="fl-save">Feldstücke speichern</button>
+    </div>
+    <form class="card form" id="pr">
+      <h3>Ballenpreise Lohnunternehmer ${y}</h3>
+      <p class="muted small">Preis je Ballen fürs Pressen und Wickeln. Kosten einer Ernte = Anzahl × Preis.</p>
+      ${ERNTE_ARTEN.map(a => `<label>${a} (€ je Ballen)<input name="${a}" inputmode="decimal" value="${esc(String(preise[a] ?? '').replace('.', ','))}"></label>`).join('')}
+      ${!preiseMeta[y] && preiseMeta[prevY] ? `<button type="button" class="btn btn-block" id="pr-prev">Preise von ${prevY} übernehmen</button>` : ''}
+      <button class="btn btn-primary btn-block">Preise speichern</button>
+    </form>`;
+  draw();
+  $$('[data-ly]').forEach(b => b.addEventListener('click', () => { location.hash = '#/felder/' + b.dataset.ly; }));
+  $('#fl-add').addEventListener('click', () => { rows.push({ id: db.newId(), name: '', ha: '' }); draw(); const l = $$('#fl-rows input[data-k="name"]'); l[l.length - 1].focus(); });
+  $('#fl-save').addEventListener('click', async () => {
+    const clean = rows.filter(f => String(f.name).trim()).map(f => ({ id: f.id, name: String(f.name).trim(), ha: String(f.ha ?? '').trim().replace(',', '.') }));
+    felderMeta[y] = clean;
+    await db.setMeta('feldstuecke', felderMeta);
+    await db.journal('futter', null, null, null, `Feldstücke ${y} gespeichert (${clean.length})`);
+    await reload();
+    toast('Feldstücke gespeichert');
+    viewFelder(y);
+  });
+  if ($('#pr-prev')) $('#pr-prev').addEventListener('click', () => {
+    ERNTE_ARTEN.forEach(a => { $(`#pr input[name="${a}"]`).value = String(preiseMeta[prevY][a] ?? '').replace('.', ','); });
+  });
+  $('#pr').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const p = {};
+    ERNTE_ARTEN.forEach(a => { const v = String(f.get(a) || '').trim().replace(',', '.'); if (v !== '' && Number.isFinite(Number(v))) p[a] = Number(v); });
+    preiseMeta[y] = p;
+    await db.setMeta('ballenpreise', preiseMeta);
+    await reload();
+    toast('Ballenpreise gespeichert');
+    viewFelder(y);
+  });
+}
+
+// Jahresliste: PDF und CSV für Claude am PC, ZIP mit Belegen zum Archivieren
+function viewFutterExport(arg) {
+  const y = arg || futterYear || todayIso().slice(0, 4);
+  setTitle('Jahresliste Futter ' + y);
+  const list = () => futter.filter(r => yearOf(r) === y);
+  main().innerHTML = `
+    <a class="back" href="#/futter/${y}">‹ Futter</a>
+    ${yearChips(y, 'data-ey')}
+    <div class="card form">
+      <p>${list().length} Buchungen in ${y}: Ernte, Zukauf, Verkauf und Sonstiges mit dem Lohnunternehmer, je Zeile mit Datum, Ballen, Preis, Betrag und ob bezahlt.</p>
+      <button class="btn btn-primary btn-block" id="e-pdf">📄 Jahresliste als PDF</button>
+      <button class="btn btn-block" id="e-csv">📊 Jahresliste als CSV (Excel, für Claude am PC)</button>
+      <button class="btn btn-block" id="e-zip">🗜 ZIP zum Archivieren (Liste, PDF und Belege)</button>
+    </div>
+    <p class="muted small">Die Datei landet im Teilen-Menü (Mail, Drive) bzw. in den Downloads.</p>`;
+  $$('[data-ey]').forEach(b => b.addEventListener('click', () => { location.hash = '#/futterexport/' + b.dataset.ey; }));
+  const csv = () => toCsv(LISTE_HEAD, listeRows(list(), preiseMeta, felderMeta));
+  $('#e-pdf').addEventListener('click', async () => {
+    if (!list().length) { toast(`In ${y} gibt es keine Buchungen.`); return; }
+    const blob = futterPdf(y, list());
+    if (!blob) return;
+    const r = await shareOrDownload(new File([blob], `Futter-Jahresliste_${y}.pdf`, { type: 'application/pdf' }), 'Futter ' + y);
+    if (r === 'downloaded') toast('PDF gespeichert (Downloads)');
+  });
+  $('#e-csv').addEventListener('click', async () => {
+    if (!list().length) { toast(`In ${y} gibt es keine Buchungen.`); return; }
+    const r = await shareOrDownload(new File([csv()], `Futter-Jahresliste_${y}.csv`, { type: 'text/csv' }), 'Futter ' + y);
+    if (r === 'downloaded') toast('CSV gespeichert (Downloads)');
+  });
+  $('#e-zip').addEventListener('click', async () => {
+    const l = list();
+    if (!l.length) { toast(`In ${y} gibt es keine Buchungen.`); return; }
+    toast('ZIP wird erstellt …');
+    const ids = new Set(l.map(r => r.id));
+    const belege = (await db.getAll('files')).filter(x => ids.has(x.futterId));
+    const files = [{ name: `Futter-Jahresliste_${y}.csv`, data: csv() }];
+    const pdf = futterPdf(y, l, true);
+    if (pdf) files.push({ name: `Futter-Jahresliste_${y}.pdf`, data: pdf });
+    belege.forEach((x, i) => {
+      const r = l.find(z => z.id === x.futterId);
+      const ext = (x.name.match(/\.[a-z0-9]{2,4}$/i) || [x.type === 'application/pdf' ? '.pdf' : '.jpg'])[0];
+      if (x.blob) files.push({ name: `Belege/${r.date}_${safeName(TYP[r.typ].label)}_${i + 1}${ext}`, data: x.blob });
+    });
+    const res = await shareOrDownload(new File([await makeZip(files)], `Herdenmanager-Futter_${y}.zip`, { type: 'application/zip' }), 'Futter ' + y);
+    if (res === 'aborted') return;
+    toast(res === 'shared' ? 'ZIP übergeben' : 'ZIP gespeichert (Downloads)');
+    if (belege.length && await confirmDlg(`Exportiert. Sollen die ${belege.length} Belege von ${y} jetzt vom Handy entfernt werden, um Platz zu sparen? Die Buchungen und die Jahresübersicht bleiben in der App. Nur machen, wenn die ZIP-Datei sicher am PC liegt.`, 'Belege entfernen', true)) {
+      for (const x of belege) await db.del('files', x.id);
+      toast('Belege entfernt');
+    }
+  });
+}
+
+function futterPdf(y, list, silent = false) {
+  if (!window.jspdf) { if (!silent) toast('PDF-Baustein fehlt. App einmal mit Internet öffnen.'); return null; }
+  const s = jahresSumme(list, preiseMeta, felderMeta);
+  const sorted = sortListe(list);
+  const rows = listeRows(sorted, preiseMeta, felderMeta);
+  const cut = typ => rows.filter((_, i) => sorted[i].typ === typ);
+  const n = v => v === '' || v === null || v === undefined ? '' : typeof v === 'number' ? v.toLocaleString('de-AT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v;
+  const sections = [];
+  const e = cut('ernte');
+  if (e.length) sections.push({ title: `Eigene Ernte (${s.ernteBallen} Ballen · ${euro(s.luGesamt)})`, head: ['Pressen', 'Art', 'Schn.', 'Ballen', '€/Ballen', 'Betrag', 'bezahlt', 'Feldstücke', 'Lager / Qualität'],
+    body: e.map(r => [r[1], r[2], r[3], r[5], n(r[6]), n(r[7]), r[8] === 'ja' ? r[9] || 'ja' : 'offen', r[11], [r[13], r[14]].filter(Boolean).join(' · ')]) });
+  const z = cut('zukauf');
+  if (z.length) sections.push({ title: `Zukauf (${s.zukBallen} Ballen · ${euro(s.zukBetrag)})`, head: ['Datum', 'Art', 'Form', 'Ballen', '€/Ballen', 'Betrag', 'bezahlt', 'Verkäufer', 'Notiz'],
+    body: z.map(r => [r[1], r[2], [r[4], r[19]].filter(Boolean).join(', '), r[5], n(r[6]), n(r[7]), r[8] === 'ja' ? r[9] || 'ja' : 'offen', r[10], r[20]]) });
+  const v = cut('verkauf');
+  if (v.length) sections.push({ title: `Verkauf (${s.verBallen} Ballen · ${euro(s.verBetrag)})`, head: ['Datum', 'Art', 'Ballen', '€/Ballen', 'Betrag', 'Geld erh.', 'Käufer', 'Notiz'],
+    body: v.map(r => [r[1], r[2], r[5], n(r[6]), n(r[7]), r[8] === 'ja' ? r[9] || 'ja' : 'offen', r[10], r[20]]) });
+  const l = cut('lu');
+  if (l.length) sections.push({ title: 'Lohnunternehmer sonstiges', head: ['Datum', 'Was', 'Betrag', 'bezahlt', 'Art', 'Notiz'],
+    body: l.map(r => [r[1], r[2], n(r[7]), r[8] === 'ja' ? r[9] || 'ja' : 'offen', r[0].includes('Gutschrift') ? 'Gutschrift' : 'Rechnung', r[20]]) });
+  if (s.gruppen.length) sections.push({ title: 'Ballen je Feldstück', head: ['Feldstück(e)', 'Fläche (ha)', 'Ballen je Art', 'Ballen gesamt'],
+    body: s.gruppen.map(g => [g.name, g.ha ? String(Math.round(g.ha * 100) / 100).replace('.', ',') : '', Object.entries(g.arten).map(([a, c]) => `${a} ${c}`).join(', '), g.gesamt]) });
+  return buildTablePdf({ title: `Futter-Jahresliste ${y}`, subtitle: `Stand ${fmtDate(todayIso())} · Lohnunternehmer offen: ${euro(s.luOffen + s.sonstOffen)}`, sections });
 }
 
 // ---------- Start ----------

@@ -1,9 +1,9 @@
 // Service Worker: hält die App offline verfügbar und nimmt geteilte Dateien entgegen.
-const VERSION = 'hm-3.1.0';
+const VERSION = 'hm-4.0.0';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/util.js', './js/csv.js', './js/pdf.js', './js/backup.js', './js/repro.js',
-  './js/schlacht.js', './js/abrechnung.js', './js/zip.js',
+  './js/schlacht.js', './js/abrechnung.js', './js/zip.js', './js/futter.js',
   './vendor/jspdf.umd.min.js', './vendor/jspdf.plugin.autotable.min.js',
   './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'
