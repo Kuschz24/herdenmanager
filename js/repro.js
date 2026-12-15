@@ -1,6 +1,7 @@
 // Etappe 2: Fruchtbarkeit, Wartezeiten und Termine.
 // Reine Berechnungen ohne Anzeige: bekommt Tiere, Ereignisse und Einstellungen, liefert Zustand und Termine.
 import { addDays, daysBetween, todayIso, fmtDate, fmtShort } from './util.js';
+import { SCHLACHT_DEFAULTS, schlachtTermine, feiertag } from './schlacht.js';
 
 // Standardwerte, alle unter Mehr → Einstellungen änderbar
 export const DEFAULTS = {
@@ -11,7 +12,8 @@ export const DEFAULTS = {
   brunstVorlauf: 2,      // Tage vor der erwarteten Brunst erinnern
   belegAb: 40,           // frühestens ab Tag … nach der Kalbung belegen
   zielZkz: 365,          // Ziel-Zwischenkalbezeit
-  kastrationTage: 30     // Erinnerung Kastration (nur männliche Kälber) im Alter von … Tagen
+  kastrationTage: 30,    // Erinnerung Kastration (nur männliche Kälber) im Alter von … Tagen
+  ...SCHLACHT_DEFAULTS   // Etappe 3: Schlachtplanung
 };
 
 export const EVENT_TYPES = {
@@ -196,8 +198,17 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   for (const k of act.filter(a => a.schlachtDatum)) {
     const wz = wartezeitBis(k.id, allEvents, today);
     push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: 'Schlachtung',
-      detail: (k.schlachtNotiz || (k.role === 'kalb' ? `geb. ${fmtDate(k.birth)}` : 'Kuh')) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : ''), open: true });
+      detail: (k.schlachtNotiz || (k.role === 'kalb' ? `geb. ${fmtDate(k.birth)}` : 'Kuh')) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : '')
+        + (feiertag(k.schlachtDatum) ? ` · ⚠ Feiertag (${feiertag(k.schlachtDatum)})` : ''), open: true, action: 'abgang' });
   }
+
+  // Etappe 3: Schlachttermin planen und anmelden, zwei Kälber an einer Kuh
+  const byId = Object.fromEntries(animals.map(a => [a.id, a]));
+  schlachtTermine(act, {
+    byId, events: allEvents, set, today,
+    stateOf: c => cowState(c, animals, allEvents, set, today),
+    calvesOf: c => act.filter(k => k.role === 'kalb' && k.damId === c.id)
+  }, push);
 
   // Eigene Termine
   for (const e of allEvents) {

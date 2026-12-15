@@ -4,3 +4,6 @@
 herdenmanager-sicherung-*
 Herdenmanager-Sicherung_*
 node_modules/
+*.pdf
+*.PDF
+*.zip
