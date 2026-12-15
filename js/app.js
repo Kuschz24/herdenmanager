@@ -11,7 +11,7 @@ import { planCalf, datumWarnungen, mehrereKaelber, sammelVorschlaege, wochentagN
 import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 
-export const APP_VERSION = '3.0.2';
+export const APP_VERSION = '3.1.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -105,11 +105,30 @@ function modal(html, onMount) {
   });
 }
 
-function confirmDlg(text, okLabel = 'Ja', danger = false) {
+function confirmDlg(text, okLabel = 'Ja', danger = false, cancelLabel = 'Abbrechen') {
   return modal(`<p class="dlg-text">${esc(text)}</p>
-    <div class="btn-row"><button class="btn" data-close="">Abbrechen</button>
+    <div class="btn-row"><button class="btn" data-close="">${esc(cancelLabel)}</button>
     <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-close="ok">${esc(okLabel)}</button></div>`)
     .then(v => v === 'ok');
+}
+
+// Zitzen: Lage VL, VR, HL, HR (links/rechts aus Sicht der Kuh); ohne Angabe alle intakt
+const ZITZEN = ['VL', 'VR', 'HL', 'HR'];
+function zitzenLage(a) {
+  return a.zitzenLage || { VL: true, VR: true, HL: true, HR: true };
+}
+function zitzenAnzahl(a) {
+  if (a.zitzenLage) return ZITZEN.filter(z => a.zitzenLage[z]).length;
+  return a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' ? Number(a.zitzen) : 4;
+}
+// Kurz: kaputte Zitzen, z. B. „HL ✕“ oder „VR, HL ✕“
+function zitzenKurz(a) {
+  if (!a.zitzenLage) return '';
+  const weg = ZITZEN.filter(z => !a.zitzenLage[z]);
+  return weg.length ? weg.join(', ') + ' ✕' : '';
+}
+function isKastriert(a) {
+  return a.sex === 'M' && events.some(e => e.animalId === a.id && e.type === 'kastration');
 }
 
 // In Listen und Überschriften nur die Kurznummer, die volle Ohrmarke steht bei „Ohrmarke“
@@ -321,11 +340,12 @@ function animalRow(a) {
   const ageAt = a.status === 'archiv' && a.abgang && a.abgang.datum ? a.abgang.datum : undefined;
   if (a.role === 'kuh') {
     if (a.birth) sub.push(ageText(a.birth, ageAt));
-    if (a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4) sub.push(badge(`${a.zitzen} Zitzen`, 'b-warn'));
+    if (zitzenAnzahl(a) < 4) sub.push(badge(`${zitzenAnzahl(a)} Zitzen${zitzenKurz(a) ? ' · ' + zitzenKurz(a) : ''}`, 'b-warn'));
     if (a.status !== 'archiv') sub.push(cowStatusBadge(a));
   } else if (a.role === 'kalb') {
     // Mutter/Amme stehen im Datenblatt; in der Übersicht nur das Schild „Ammenkalb“
     sub.push(ageText(a.birth, ageAt));
+    if (isKastriert(a)) sub.push(badge('kastriert', 'b-arch'));
   } else {
     sub.push(ageText(a.birth, ageAt));
   }
@@ -499,10 +519,13 @@ async function viewTier(id) {
       <button class="btn btn-block" id="edit-dam">Mutter / Amme ändern</button></div>`;
   }
 
-  const zitzen = a.role === 'kuh' ? `<div class="card ${a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4 ? 'warn' : ''}">
-    <h3>Intakte Zitzen</h3>
-    <div class="seg" id="zitzen">${[0, 1, 2, 3, 4].map(n => `<button class="${String(a.zitzen) === String(n) ? 'on' : ''}" data-n="${n}">${n}</button>`).join('')}</div>
-    <p class="muted small">${a.zitzenDatum ? 'Zuletzt geändert am ' + fmtDate(a.zitzenDatum) : 'Noch nicht erfasst.'}</p></div>` : '';
+  const zl = zitzenLage(a);
+  const zOffen = !a.zitzenLage && a.zitzen !== undefined && a.zitzen !== null && a.zitzen !== '' && Number(a.zitzen) < 4;
+  const zitzen = a.role === 'kuh' ? `<div class="card ${zitzenAnzahl(a) < 4 ? 'warn' : ''}">
+    <h3>Intakte Zitzen: ${zitzenAnzahl(a)} von 4</h3>
+    <div class="udder" id="zitzen">${ZITZEN.map(z => `<button class="${zl[z] ? '' : 'lost'}" data-z="${z}">${z} ${zl[z] ? '✓' : '✕'}</button>`).join('')}</div>
+    ${zOffen ? `<p class="warn-text small">Bisher ${esc(a.zitzen)} Zitzen erfasst, die Lage fehlt noch: bitte die kaputte${Number(a.zitzen) < 3 ? 'n' : ''} antippen.</p>` : ''}
+    <p class="muted small">Antippen und bestätigen: grün ✓ intakt, rot ✕ kaputt. Links/rechts aus Sicht der Kuh. ${a.zitzenDatum ? 'Zuletzt geändert am ' + fmtDate(a.zitzenDatum) + '.' : ''}</p></div>` : '';
 
   main().innerHTML = `
     <a class="back" href="#/${a.status === 'archiv' ? 'archiv' : 'tiere'}">‹ ${a.status === 'archiv' ? 'Archiv' : 'Tiere'}</a>
@@ -550,9 +573,15 @@ async function viewTier(id) {
   $('#edit').addEventListener('click', () => editAnimal(a));
   if ($('#edit-dam')) $('#edit-dam').addEventListener('click', () => editDam(a));
   $$('#zitzen button').forEach(b => b.addEventListener('click', async () => {
-    a.zitzen = Number(b.dataset.n);
+    const lage = { ...zitzenLage(a) };
+    const z = b.dataset.z;
+    const frage = lage[z] ? `Zitze ${z} als kaputt markieren?` : `Zitze ${z} wieder als intakt markieren?`;
+    if (!(await confirmDlg(frage, 'Ja', lage[z], 'Nein'))) return;
+    lage[z] = !lage[z];
+    a.zitzenLage = lage;
+    a.zitzen = ZITZEN.filter(z => lage[z]).length;
     a.zitzenDatum = todayIso();
-    await saveAnimal(a, `Zitzen: ${a.zitzen}`);
+    await saveAnimal(a, `Zitzen: ${a.zitzen}${zitzenKurz(a) ? ' · ' + zitzenKurz(a) : ''}`);
     toast('Zitzen gespeichert');
     viewTier(id);
   }));
@@ -987,7 +1016,8 @@ async function makePdf() {
     calves: sortAnimals(act.filter(a => a.role === 'kalb')).sort((a, b) => (b.birth || '').localeCompare(a.birth || '')),
     others: sortAnimals(act.filter(a => a.role !== 'kuh' && a.role !== 'kalb')),
     byId, currentCalf,
-    stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events),
+    stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events), isKastriert,
+    zitzenText: c => { const n = zitzenAnzahl(c); if (!c.zitzenLage && (c.zitzen == null || c.zitzen === '')) return ''; const w = ZITZEN.filter(z => c.zitzenLage && !c.zitzenLage[z]); return w.length ? `${n} (${w.join(', ')} fehlt)` : String(n); },
     schlachtVorschlag: k => { const p = planOf(k); return p.proposal ? `Vorschlag ${fmtDate(p.proposal)}` : ''; },
     nextTermin: (() => { const all = buildTermine(animals, events, settings); return id => nextTerminOf(id, all); })()
   });
@@ -1747,7 +1777,7 @@ function reproHtml(a) {
       const diff = daysBetween(todayIso(), st.zielDate);
       facts.push(['Belegung', `ab ${fmtDate(st.belegAbDate)}, Zieltag ${fmtDate(st.zielDate)} <span class="${diff < 0 ? 'warn-text' : 'muted'}">(${diff >= 0 ? 'in ' + diff : Math.abs(diff) + ' Tage vorbei,'} ${diff >= 0 ? 'Tagen' : 'ZKZ wird länger'})</span>`]);
     }
-    if (st.nextBrunst && !a.keineBelegung) facts.push([st.status === 'belegt' ? 'Umrindern möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
+    if (st.nextBrunst && !a.keineBelegung) facts.push([st.status === 'belegt' ? 'Nachstieren möglich um' : 'Nächste Brunst', fmtDate(st.nextBrunst)]);
     if (st.zkzLast !== null) facts.push(['Zwischenkalbezeit', `zuletzt ${st.zkzLast} Tage${st.zkz.length > 1 ? `, Ø ${st.zkzAvg} Tage (${st.zkz.length}×)` : ''}`]);
     if (st.versucheAvg !== null) facts.push(['Belegungen je Trächtigkeit', `Ø ${st.versucheAvg.toFixed(1).replace('.', ',')}`]);
     if (st.fruchtbBehGesamt) facts.push(['Fruchtbarkeitsbehandlungen', `${st.fruchtbBehZyklus} seit Kalbung, ${st.fruchtbBehGesamt} gesamt`]);

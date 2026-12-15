@@ -85,7 +85,7 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const lastHeat = cyc.filter(e => e.type === 'brunst' || e.type === 'belegung').pop() || null;
   if (lastHeat && status !== 'traechtig') {
     if (status === 'belegt') {
-      // nach der Belegung: einmal auf Umrindern achten
+      // nach der Belegung: einmal auf Nachstieren achten
       nextBrunst = addDays(lastHeat.date, intervall);
     } else {
       // offen oder leer: im Brunstrhythmus weiterrechnen, bis das Datum nicht mehr als den Vorlauf zurückliegt
@@ -163,7 +163,7 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
     if (!ende && st.nextBrunst) {
       const um = st.status === 'belegt';
       push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
-        title: um ? 'Auf Umrindern achten' : 'Brunst beobachten',
+        title: um ? 'Auf Nachstieren achten' : 'Brunst beobachten',
         detail: `Brunst erwartet um ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
     }
     if (st.status === 'belegt') {
