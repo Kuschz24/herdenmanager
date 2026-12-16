@@ -2,7 +2,8 @@
 // Reine Berechnungen ohne Anzeige. Regeln von Michael (15.12.2026):
 // - Kalb ideal 6 Wochen vor der nächsten Kalbung der Mutter bzw. Amme weg, Fenster ±2 Wochen
 // - Vorschläge nur an Schlachttagen (Dienstag) und mit Puffer vor dem 1. Geburtstag; von Hand übersteuerbar
-// - Erinnerung „planen und anmelden“, sobald die Mutter positiv trächtig ist
+// - Vorschlag + Erinnerung erst, wenn die Mutter positiv trächtig ist; vorher nur, wenn das Kalb sonst
+//   vor dem regulären Termin die Altersgrenze erreicht (dann nach Altersgrenze), Michael 16.12.
 // - Zwei Kälber an einer Kuh: eines geht früher (meist 2–3 Monate), Erinnerung 3 Wochen nach Geburt/Zugang, jeder Wochentag möglich
 // - Sammeltransport: höchstens 2 Wochen Abweichung je Richtung, Abweichungen möglichst gleichmäßig verteilen
 // - Feiertag am Dienstag: nur Warnung
@@ -113,23 +114,31 @@ export function planCalf(k, ctx) {
   if (out.mother) {
     const st = ctx.stateOf(out.mother);
     out.motherState = st;
-    if (st.expectedCalving) {
+    if (st.status === 'traechtig' && st.expectedCalving) {
       out.nextCalving = st.expectedCalving;
-      out.basis = st.status === 'traechtig' ? 'sicher' : 'vorlaeufig';
-      out.basisText = st.status === 'traechtig'
-        ? `${mw} trächtig, Kalbung ${fmtDate(st.expectedCalving)}`
-        : `${mw} belegt, TU offen, Kalbung ca. ${fmtDate(st.expectedCalving)}`;
-    } else if (!out.mother.keineBelegung && st.lastCalving) {
-      // noch nicht wieder belegt: nächste Kalbung schätzen (bisherige ZKZ, sonst Ziel-ZKZ), frühestens ab heute möglich
-      const zkzRef = st.zkzAvg || set.zielZkz;
-      const est = addDays(st.lastCalving, zkzRef);
-      const earliest = addDays(st.belegAbDate && st.belegAbDate > today ? st.belegAbDate : today, st.tragezeit);
-      out.nextCalving = est > earliest ? est : earliest;
-      out.basis = 'geschaetzt';
-      out.basisText = `${mw} noch nicht belegt, Kalbung geschätzt ${fmtDate(out.nextCalving)}`;
+      out.basis = 'sicher';
+      out.basisText = `${mw} trächtig, Kalbung ${fmtDate(st.expectedCalving)}`;
+    } else if (!out.mother.keineBelegung) {
+      // Mutter noch nicht trächtig: Vorschlag erst nach positiver TU (Michael 16.12.).
+      // Ausnahme: Selbst die frühestmögliche nächste Kalbung käme so spät, dass das Kalb vor dem
+      // regulären Termin (6 Wochen vor der Kalbung) die Altersgrenze erreicht → Vorschlag nach Altersgrenze.
+      const fruehBel = st.belegAbDate && st.belegAbDate > today ? st.belegAbDate : today;
+      const fruehKalb = st.expectedCalving || addDays(fruehBel, st.tragezeit);
+      const lage = st.expectedCalving ? 'belegt, TU offen' : 'noch nicht belegt';
+      if (addDays(fruehKalb, -set.schlachtVorKalbung) > out.latest) {
+        out.basis = 'alter';
+        out.basisText = `${mw} ${lage}: Das Kalb wird vor dem regulären Termin 1 Jahr alt, daher Vorschlag nach Altersgrenze`;
+      } else {
+        out.basis = 'warten';
+        // ab wann ohne Belegung die Altersgrenze greift
+        out.umstieg = addDays(out.latest, st.tragezeit * -1 + set.schlachtVorKalbung + 1);
+        out.basisText = `${mw} ${lage}: Vorschlag, sobald sie trächtig ist (positive TU)`
+          + (st.expectedCalving ? '' : `. Ist sie am ${fmtDate(out.umstieg)} noch nicht belegt, kommt ein Vorschlag nach Altersgrenze`);
+        return out;
+      }
     } else {
       out.basis = 'alter';
-      out.basisText = out.mother.keineBelegung ? `${mw} wird nicht mehr belegt: nur Altersgrenze` : `keine Kalbedaten der ${mw}: nur Altersgrenze`;
+      out.basisText = `${mw} wird nicht mehr belegt: nur Altersgrenze`;
     }
   } else {
     out.basis = 'alter';
@@ -138,7 +147,7 @@ export function planCalf(k, ctx) {
   out.ideal = out.nextCalving ? addDays(out.nextCalving, -set.schlachtVorKalbung) : out.latest;
   out.von = addDays(out.ideal, -set.schlachtFenster);
   out.bis = addDays(out.ideal, set.schlachtFenster);
-  out.vorlaeufig = out.basis === 'vorlaeufig' || out.basis === 'geschaetzt';
+  out.vorlaeufig = false;
 
   // Vorschlag: Schlachttag (Dienstag) möglichst nah am Zieltermin, ab morgen, bis spätestens Puffer vor dem Geburtstag, nicht in der Wartezeit
   const start = addDays(today, 1);
