@@ -198,8 +198,10 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   for (const k of act.filter(a => a.schlachtDatum)) {
     const wz = wartezeitBis(k.id, allEvents, today);
     const vw = Number(set.schlachtVorwarnung ?? 7);
-    if (vw > 0) push({ kind: 'schlacht-vor', date: addDays(k.schlachtDatum, -vw), animalId: k.id,
+    // bleibt bis zum Vortag stehen und zählt herunter; am Schlachttag steht die Schlachtung selbst da
+    if (vw > 0) push({ kind: 'schlacht-vor', date: addDays(k.schlachtDatum, -vw), until: addDays(k.schlachtDatum, -1), animalId: k.id,
       title: `Schlachtung in ${vw} ${vw === 1 ? 'Tag' : 'Tagen'}`,
+      titleAt: d => { const n = daysBetween(d, k.schlachtDatum); return n === 1 ? 'Schlachtung morgen' : `Schlachtung in ${n} Tagen`; },
       detail: `am ${weekday(k.schlachtDatum)} ${fmtDate(k.schlachtDatum)} (${kwText(k.schlachtDatum)})${k.schlachtNotiz ? ' · ' + k.schlachtNotiz : ''}`, open: false });
     push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: `Schlachtung (${kwText(k.schlachtDatum)})`,
       detail: (k.schlachtNotiz || (k.role === 'kalb' ? `geb. ${fmtDate(k.birth)}` : 'Kuh')) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : '')
@@ -230,6 +232,10 @@ export function termineInRange(all, done, range, today = todayIso()) {
   const start = range === 'morgen' ? addDays(today, 1) : today;
   const isDone = t => !!done[t.key];
   const overdue = range === 'morgen' ? [] : all.filter(t => t.open && t.date < today && !isDone(t));
-  const list = all.filter(t => t.date >= start && t.date <= end && !isDone(t));
+  const list = all.filter(t => t.date >= start && t.date <= end && !isDone(t)).map(t => (t.titleAt ? { ...t, title: t.titleAt(t.date) } : t));
+  // Erinnerungen mit „until“ bleiben bis dahin jeden Tag stehen (z. B. „Schlachtung in X Tagen“)
+  all.filter(t => t.until && t.date < start && t.until >= start && !isDone(t))
+    .forEach(t => list.unshift({ ...t, date: start, title: t.titleAt ? t.titleAt(start) : t.title }));
+  list.sort((a, b) => a.date.localeCompare(b.date));
   return { overdue, list };
 }
