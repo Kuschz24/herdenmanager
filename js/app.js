@@ -3,7 +3,7 @@
 // Etappe 1: Tierkartei, AMA-Import, Notizen, Fotos, Tierliste (PDF), Sicherung, Zuletzt erfasst
 // Etappe 2: Fruchtbarkeit (Brunst, Belegung, TU, Kalbung, ZKZ), Behandlungen mit Wartezeit, Kastration, Termine
 import * as db from './db.js';
-import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday } from './util.js';
+import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday, kwText } from './util.js';
 import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv, isNachtragCsv, parseNachtragCsv } from './csv.js';
 import { buildTierlistePdf, buildTablePdf } from './pdf.js';
 import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.0.1';
+export const APP_VERSION = '4.0.2';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -380,7 +380,7 @@ function animalRow(a) {
   else {
     const wz = wartezeitBis(a.id, events);
     if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
-    if (a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)}`, 'b-schlacht'));
+    if (a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)} · ${kwText(a.schlachtDatum)}`, 'b-schlacht'));
   }
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
@@ -1042,7 +1042,7 @@ async function makePdf() {
     byId, currentCalf,
     stateOf, sollCell, isTrocken, wartezeit: id => wartezeitBis(id, events), isKastriert,
     zitzenText: c => { const n = zitzenAnzahl(c); if (!c.zitzenLage && (c.zitzen == null || c.zitzen === '')) return ''; const w = ZITZEN.filter(z => c.zitzenLage && !c.zitzenLage[z]); return w.length ? `${n} (${w.join(', ')} fehlt)` : String(n); },
-    schlachtVorschlag: k => { const p = planOf(k); return p.proposal ? `Vorschlag ${fmtDate(p.proposal)}` : ''; },
+    schlachtVorschlag: k => { const p = planOf(k); return p.proposal ? `Vorschlag ${kwDate(p.proposal)}` : ''; },
     nextTermin: (() => { const all = allTermine(); return id => nextTerminOf(id, all); })()
   });
   const file = new File([blob], `Tierliste-${todayIso()}.pdf`, { type: 'application/pdf' });
@@ -1625,9 +1625,9 @@ function nachItems() {
       }
       if (a.sex !== 'M') it.warn = 'Laut App kein männliches Tier.';
     } else if (r.art === 'schlachttermin') {
-      it.text = `Schlachttermin ${fmtDate(r.date)}${note ? ' · ' + note : ''}`;
+      it.text = `Schlachttermin ${kwDate(r.date)}${note ? ' · ' + note : ''}`;
       it.same = a.schlachtDatum === r.date;
-      if (a.schlachtDatum && !it.same) it.warn = `Ersetzt den bisherigen Termin ${fmtDate(a.schlachtDatum)}.`;
+      if (a.schlachtDatum && !it.same) it.warn = `Ersetzt den bisherigen Termin ${kwDate(a.schlachtDatum)}.`;
       if (a.role === 'kalb' && a.birth && daysBetween(a.birth, r.date) > 365) it.warn = `Das Kalb ist dann über 1 Jahr alt (${daysBetween(a.birth, r.date)} Tage).`;
       it.flag = 'schlacht';
     } else if (r.art === 'behandlung') {
@@ -1847,8 +1847,8 @@ function schlachtWarnings(a, date) {
     const mw = a.damType === 'amme' ? 'Amme' : 'Mutter';
     if (m && m.status !== 'archiv' && m.schlachtDatum) {
       w.push(date >= m.schlachtDatum
-        ? { text: `Die ${mw} ${m.name || shortOm(m.om)} wird schon am ${fmtDate(m.schlachtDatum)} geschlachtet. Das Kalb muss vorher weg.`, animalId: m.id }
-        : { text: `Hinweis: Die ${mw} ${m.name || shortOm(m.om)} hat einen Schlachttermin am ${fmtDate(m.schlachtDatum)}.`, animalId: m.id });
+        ? { text: `Die ${mw} ${m.name || shortOm(m.om)} wird schon am ${kwDate(m.schlachtDatum)} geschlachtet. Das Kalb muss vorher weg.`, animalId: m.id }
+        : { text: `Hinweis: Die ${mw} ${m.name || shortOm(m.om)} hat einen Schlachttermin am ${kwDate(m.schlachtDatum)}.`, animalId: m.id });
     } else if (m && m.status !== 'archiv' && m.keineBelegung) {
       w.push({ text: `Hinweis: Die ${mw} ${m.name || shortOm(m.om)} wird nicht mehr belegt.`, animalId: m.id });
     }
@@ -1863,8 +1863,8 @@ function schlachtWarnings(a, date) {
     for (const k of calvesOf(a)) {
       const name = `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Ammenkalb)' : ''}`;
       if (!k.schlachtDatum) w.push({ text: `Das Kalb ${name} hat noch KEINEN Schlachttermin. Es muss vor der Kuh weg.`, animalId: k.id });
-      else if (k.schlachtDatum >= date) w.push({ text: `Das Kalb ${name} wird erst am ${fmtDate(k.schlachtDatum)} geschlachtet, also nicht vor der Kuh.`, animalId: k.id });
-      else w.push({ text: `Hinweis: Das Kalb ${name} hat den Schlachttermin ${fmtDate(k.schlachtDatum)}.`, animalId: k.id });
+      else if (k.schlachtDatum >= date) w.push({ text: `Das Kalb ${name} wird erst am ${kwDate(k.schlachtDatum)} geschlachtet, also nicht vor der Kuh.`, animalId: k.id });
+      else w.push({ text: `Hinweis: Das Kalb ${name} hat den Schlachttermin ${kwDate(k.schlachtDatum)}.`, animalId: k.id });
     }
   }
   return w;
@@ -1878,7 +1878,7 @@ function schlachtCardHtml(a) {
   const d = a.schlachtDatum;
   const warn = d ? schlachtWarnings(a, d) : [];
   return `<div class="card ${warn.length ? 'stop' : ''}"><h3>Schlachtung</h3>
-    ${d ? `<p><b>Schlachttermin: ${weekday(d)} ${fmtDate(d)}</b>${a.birth && a.role === 'kalb' ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
+    ${d ? `<p><b>Schlachttermin: ${tagText(d)}</b>${a.birth && a.role === 'kalb' ? ` <span class="muted">(Alter dann ${ageText(a.birth, d)})</span>` : ''}</p>
       ${a.schlachtNotiz ? `<p class="pre small">${esc(a.schlachtNotiz)}</p>` : ''}
       ${warnListHtml(warn)}`
       : a.role === 'kalb' ? vorschlagHtml(a) : '<p class="muted">Noch kein Schlachttermin vergeben.</p>'}
@@ -1892,7 +1892,8 @@ function editSchlacht(a, after) {
   const vorschlag = !a.schlachtDatum && a.role === 'kalb' ? planOf(a).proposal : '';
   modal(`<h2>Schlachttermin: ${esc(a.name || shortOm(a.om))}</h2><form id="slf" class="form">
     <label>Datum<input type="date" name="datum" value="${esc(a.schlachtDatum || vorschlag || '')}"></label>
-    ${vorschlag ? `<p class="muted small">Vorgeschlagen: ${weekday(vorschlag)} ${fmtDate(vorschlag)}. Jeder andere Tag ist möglich, die App warnt nur.</p>` : ''}
+    <p class="small" id="sl-kw"></p>
+    ${vorschlag ? `<p class="muted small">Vorgeschlagen: ${tagText(vorschlag)}. Jeder andere Tag ist möglich, die App warnt nur.</p>` : ''}
     <label>Notiz (optional)<textarea name="notiz" rows="2" placeholder="z. B. Sammeltransport, Schlachthof${a.role === 'kuh' ? ', Grund' : ''}">${esc(a.schlachtNotiz || '')}</textarea></label>
     <div id="sl-warn"></div>
     <div class="btn-row">${a.schlachtDatum ? '<button type="button" class="btn btn-danger-outline" id="sl-del">Entfernen</button>' : ''}
@@ -1901,6 +1902,7 @@ function editSchlacht(a, after) {
     const inp = $('input[name="datum"]', wrap);
     const showWarn = () => {
       const w = inp.value ? schlachtWarnings(a, inp.value) : [];
+      $('#sl-kw', wrap).textContent = inp.value ? tagText(inp.value) : '';
       $('#sl-warn', wrap).innerHTML = w.length ? `<div class="card stop">${warnListHtml(w)}</div>` : '';
     };
     inp.addEventListener('change', showWarn);
@@ -1915,11 +1917,11 @@ function editSchlacht(a, after) {
       if (w.length && !await confirmDlg(`ACHTUNG – ${w.map(x => x.text).join(' ')} Trotzdem speichern (z. B. Notschlachtung)?`, 'Trotzdem speichern', true)) return;
       a.schlachtDatum = datum;
       a.schlachtNotiz = String(f.get('notiz') || '').trim();
-      await saveAnimal(a, a.schlachtDatum ? `Schlachttermin ${fmtDate(a.schlachtDatum)}` : 'Schlachttermin entfernt');
+      await saveAnimal(a, a.schlachtDatum ? `Schlachttermin ${kwDate(a.schlachtDatum)}` : 'Schlachttermin entfernt');
       close();
       toast(a.schlachtDatum ? 'Gespeichert – bitte auch in der RZapp anmelden' : 'Gespeichert');
       done();
-      if (a.role === 'kuh' && a.schlachtDatum) await kalbHinweis(a, `${a.name || shortOm(a.om)} hat jetzt einen Schlachttermin (${fmtDate(a.schlachtDatum)}).`);
+      if (a.role === 'kuh' && a.schlachtDatum) await kalbHinweis(a, `${a.name || shortOm(a.om)} hat jetzt einen Schlachttermin (${kwDate(a.schlachtDatum)}).`);
     });
     if ($('#sl-del', wrap)) $('#sl-del', wrap).addEventListener('click', async () => {
       a.schlachtDatum = '';
@@ -2164,7 +2166,7 @@ function openTermin(t) {
   modal(`<h2>${termIcon(t)} ${esc(t.title)}</h2>
     <p>${a ? `<b>${esc(a.name || '')}</b> ${omHtml(a.om)}<br>` : ''}${fmtDate(t.date)} · ${esc(t.detail)}</p>
     <div class="form">
-      ${t.kind === 'schlacht-planen' && a && planOf(a).proposal ? `<button class="btn btn-primary btn-block" id="t-take">✓ Vorschlag übernehmen: ${weekday(planOf(a).proposal)} ${fmtDate(planOf(a).proposal)}</button>` : ''}
+      ${t.kind === 'schlacht-planen' && a && planOf(a).proposal ? `<button class="btn btn-primary btn-block" id="t-take">✓ Vorschlag übernehmen: ${tagText(planOf(a).proposal)}</button>` : ''}
       ${t.action ? `<button class="btn ${t.kind === 'schlacht-planen' ? '' : 'btn-primary'} btn-block" id="t-do">${ACTION_LABEL[t.action]}</button>` : ''}
       ${t.eventId ? '<button class="btn btn-block" id="t-edit">Termin bearbeiten</button>' : ''}
       ${a ? '<button class="btn btn-block" id="t-animal">Zum Tier</button>' : ''}
@@ -2364,7 +2366,8 @@ function planOf(k) {
   return planCalf(k, schlachtCtx());
 }
 
-const tagText = d => `${weekday(d)} ${fmtDate(d)}`;
+const tagText = d => `${weekday(d)} ${fmtDate(d)} (${kwText(d)})`;
+const kwDate = d => `${fmtDate(d)} (${kwText(d)})`;
 const devText = n => n === 0 ? 'genau am Zieltermin' : `${Math.abs(n)} ${Math.abs(n) === 1 ? 'Tag' : 'Tage'} ${n > 0 ? 'nach' : 'vor'} dem Zieltermin`;
 
 // Mehrere Kälber an der Mutter / Amme dieses Kalbes, noch keines mit Termin?
@@ -2396,7 +2399,7 @@ async function takeVorschlag(k, date, notiz, after) {
   if (!k || !date) return;
   k.schlachtDatum = date;
   k.schlachtNotiz = notiz || k.schlachtNotiz || '';
-  await saveAnimal(k, `Schlachttermin ${fmtDate(date)}`);
+  await saveAnimal(k, `Schlachttermin ${kwDate(date)}`);
   toast(`Schlachttermin ${tagText(date)} gespeichert – bitte auch in der RZapp anmelden`);
   after && after();
 }
@@ -2430,7 +2433,7 @@ function viewSchlachtplan() {
   const groupHtml = (g, i) => `<div class="card">
     <h3>🚚 ${tagText(g.date)} – ${g.members.length + g.booked.length} Tiere gemeinsam</h3>
     ${g.booked.map(a => `<p class="small">✓ ${nm(a)} <span class="muted">schon vergeben</span></p>`).join('')}
-    ${g.members.map(m => `<p class="small">${nm(m.plan.calf)} <span class="muted">· ${devText(m.dev)}${m.devVorschlag ? ` · statt ${fmtShort(m.plan.proposal)}` : ''}</span></p>`).join('')}
+    ${g.members.map(m => `<p class="small">${nm(m.plan.calf)} <span class="muted">· ${devText(m.dev)}${m.devVorschlag ? ` · statt ${fmtShort(m.plan.proposal)} (${kwText(m.plan.proposal)})` : ''}</span></p>`).join('')}
     ${[...new Set(g.members.flatMap(m => datumWarnungen(m.plan.calf, g.date, ctx)))].map(x => `<p class="small warn-text">⚠ ${esc(x)}</p>`).join('')}
     <button class="btn btn-primary btn-block" data-group="${i}">✓ ${g.members.length === 1 ? 'Übernehmen' : `Alle ${g.members.length} übernehmen`}</button></div>`;
   const openRow = p => {

@@ -1,6 +1,6 @@
 // Etappe 2: Fruchtbarkeit, Wartezeiten und Termine.
 // Reine Berechnungen ohne Anzeige: bekommt Tiere, Ereignisse und Einstellungen, liefert Zustand und Termine.
-import { addDays, daysBetween, todayIso, fmtDate, fmtShort } from './util.js';
+import { addDays, daysBetween, todayIso, fmtDate, fmtShort, kwText } from './util.js';
 import { SCHLACHT_DEFAULTS, schlachtTermine, feiertag } from './schlacht.js';
 
 // Standardwerte, alle unter Mehr → Einstellungen änderbar
@@ -197,7 +197,7 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
   // Vergebene Schlachttermine der Kälber
   for (const k of act.filter(a => a.schlachtDatum)) {
     const wz = wartezeitBis(k.id, allEvents, today);
-    push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: 'Schlachtung',
+    push({ kind: 'schlachtung', date: k.schlachtDatum, animalId: k.id, title: `Schlachtung (${kwText(k.schlachtDatum)})`,
       detail: (k.schlachtNotiz || (k.role === 'kalb' ? `geb. ${fmtDate(k.birth)}` : 'Kuh')) + (wz && k.schlachtDatum <= wz ? ` · ⚠ Wartezeit bis ${fmtDate(wz)}` : '')
         + (feiertag(k.schlachtDatum) ? ` · ⚠ Feiertag (${feiertag(k.schlachtDatum)})` : ''), open: true, action: 'abgang' });
   }

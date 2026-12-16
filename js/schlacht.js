@@ -7,7 +7,7 @@
 // - Zwei Kälber an einer Kuh: eines geht früher (meist 2–3 Monate), Erinnerung 3 Wochen nach Geburt/Zugang, jeder Wochentag möglich
 // - Sammeltransport: höchstens 2 Wochen Abweichung je Richtung, Abweichungen möglichst gleichmäßig verteilen
 // - Feiertag am Dienstag: nur Warnung
-import { addDays, daysBetween, todayIso, fmtDate, isoOf, weekday, shortOm } from './util.js';
+import { addDays, daysBetween, todayIso, fmtDate, isoOf, weekday, shortOm, kwText } from './util.js';
 
 export const SCHLACHT_DEFAULTS = {
   schlachtWochentag: 2,   // 0 = Sonntag … 2 = Dienstag
@@ -275,7 +275,7 @@ export function schlachtTermine(act, ctx, push) {
     if (p.jahrVorKalbung && p.umstieg) dates.push(p.umstieg);
     const date = dates.sort()[0];
     push({ kind: 'schlacht-planen', date, animalId: k.id, title: p.jahrVorKalbung ? '⚠ Kalb wird vor dem regulären Schlachttermin 1 Jahr alt' : 'Schlachttermin planen und anmelden',
-      detail: `Vorschlag ${weekday(p.proposal)} ${fmtDate(p.proposal)}${p.jahrVorKalbung ? ' · Händler frühzeitig informieren' : ''}`, open: true, action: 'schlachtplan' });
+      detail: `Vorschlag ${weekday(p.proposal)} ${fmtDate(p.proposal)} (${kwText(p.proposal)})${p.jahrVorKalbung ? ' · Händler frühzeitig informieren' : ''}`, open: true, action: 'schlachtplan' });
   }
   for (const g of mehrereKaelber(act.filter(a => a.role === 'kuh'), ctx)) {
     if (g.erledigt) continue;
