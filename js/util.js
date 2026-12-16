@@ -102,3 +102,13 @@ const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 export function weekday(iso) {
   return WT[new Date(iso + 'T00:00:00').getDay()];
 }
+
+// Kalenderwoche nach ISO 8601 (Woche mit dem ersten Donnerstag = KW 1)
+export function isoWeek(iso) {
+  const d = new Date(iso + 'T00:00:00Z');
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const y0 = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil(((d - y0) / 86400000 + 1) / 7);
+}
+export const kwText = iso => (iso ? `KW ${isoWeek(iso)}` : '');

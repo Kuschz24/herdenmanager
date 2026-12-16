@@ -1,5 +1,5 @@
 // Tierliste als PDF (offline, mit jsPDF aus dem Ordner vendor)
-import { fmtDate, ageText, todayIso, sexText, shortOm } from './util.js';
+import { fmtDate, ageText, todayIso, sexText, shortOm, kwText } from './util.js';
 
 export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, stateOf, sollCell, isTrocken, wartezeit, nextTermin, schlachtVorschlag, isKastriert, zitzenText }) {
   const { jsPDF } = window.jspdf;
@@ -28,7 +28,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
         zitzenText ? zitzenText(c) : (c.zitzen == null || c.zitzen === '' ? '' : String(c.zitzen)),
         k ? `${k.name || shortOm(k.om)}${k.damType === 'amme' ? ' (Amme)' : ''}` : (isTrocken(c) ? 'trocken' : '–'),
         tr, st.expectedCalving ? sollCell(st) : '',
-        (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)}  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
+        (c.schlachtDatum ? `Schlachtung ${fmtDate(c.schlachtDatum)} (${kwText(c.schlachtDatum)})  ` : '') + (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(c.id)];
     }),
     headStyles: head,
     styles: { fontSize: 8.5, cellPadding: 1.5 },
@@ -46,7 +46,7 @@ export function buildTierlistePdf({ cows, calves, others, byId, currentCalf, sta
       const wz = wartezeit(k.id);
       return [shortOm(k.om), k.name || '', sexText(k.sex) + (isKastriert && isKastriert(k) ? ', kastriert' : ''), fmtDate(k.birth), ageText(k.birth, today),
         (m ? (m.name || shortOm(m.om)) : (k.motherOm ? shortOm(k.motherOm) : '–')) + (k.damType === 'amme' ? ' (Amme)' : ''),
-        k.schlachtDatum ? fmtDate(k.schlachtDatum) : (schlachtVorschlag ? schlachtVorschlag(k) : ''),
+        k.schlachtDatum ? `${fmtDate(k.schlachtDatum)} (${kwText(k.schlachtDatum)})` : (schlachtVorschlag ? schlachtVorschlag(k) : ''),
         (wz ? `Wartezeit bis ${fmtDate(wz)}  ` : '') + nextTermin(k.id)];
     }),
     headStyles: head,
