@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.0.0';
+export const APP_VERSION = '4.0.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1758,7 +1758,7 @@ function cowFertBadge(cow) {
   if (cow.keineBelegung) return badge(`wird nicht mehr belegt${st.expectedCalving ? ' · Kalbung ' + fmtShort(st.expectedCalving) : ''}`, 'b-ende');
   // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
   if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
-  if (st.status === 'belegt') return badge(`belegt · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
+  if (st.status === 'belegt') return badge(`belegt · Tag ${daysBetween(st.lastBel.date, todayIso())} · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
   if (st.dpp !== null) return badge(`${st.negTu ? 'nicht belegt' : 'gekalbt'} · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
 }
@@ -1796,7 +1796,7 @@ function reproHtml(a) {
     const st = stateOf(a);
     const facts = [];
     if (a.keineBelegung) facts.push(['Stand', `<b class="ende-text">wird nicht mehr belegt</b>`]);
-    else facts.push(['Stand', `<b>${st.status === 'offen' && st.lastCalving && !st.negTu ? 'gekalbt' : STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ' <span class="muted">(TU offen)</span>' : ''}`]);
+    else facts.push(['Stand', `<b>${st.status === 'offen' && st.lastCalving && !st.negTu ? 'gekalbt' : STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ` <span class="muted">(Tag ${daysBetween(st.lastBel.date, todayIso())}, TU offen)</span>` : ''}`]);
     if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
     if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
     if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);
@@ -2438,7 +2438,7 @@ function viewSchlachtplan() {
     const w = p.proposal ? [...p.warnings, ...datumWarnungen(k, p.proposal, ctx)] : p.warnings;
     return `<div class="card">
       <div>${sexIcon(k)}${nm(k)}${k.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''} ${p.vorlaeufig ? badge('vorläufig', 'b-warn') : ''}</div>
-      ${p.proposal ? `<p>Vorschlag <b>${tagText(p.proposal)}</b> <span class="muted">(Alter dann ${ageText(k.birth, p.proposal)})</span></p>` : '<p class="muted">Kein Vorschlag (Geburtsdatum fehlt).</p>'}
+      ${p.proposal ? `<p>Vorschlag <b>${tagText(p.proposal)}</b> <span class="muted">(Alter dann ${ageText(k.birth, p.proposal)})</span></p>` : `<p class="muted">Noch kein Vorschlag.</p>`}
       <p class="muted small">${esc(p.basisText || '')}${p.ideal && p.basis !== 'alter' ? ` · Zieltermin ${fmtDate(p.ideal)}` : ''}${p.geburtstag ? ` · 1. Geburtstag ${fmtDate(p.geburtstag)}` : ''}</p>
       ${w.map(x => `<p class="small warn-text">⚠ ${esc(x)}</p>`).join('')}
       <div class="btn-row">${p.proposal ? `<button class="btn btn-primary" data-take="${esc(k.id)}">✓ Übernehmen</button>` : ''}<button class="btn" data-other="${esc(k.id)}">Anderer Tag</button></div></div>`;
