@@ -118,26 +118,27 @@ export function planCalf(k, ctx) {
       out.nextCalving = st.expectedCalving;
       out.basis = 'sicher';
       out.basisText = `${mw} trächtig, Kalbung ${fmtDate(st.expectedCalving)}`;
-      if (st.expectedCalving > out.geburtstag) out.jahrVorKalbung = st.expectedCalving;
+      if (addDays(st.expectedCalving, -set.schlachtVorKalbung) > out.geburtstag) out.jahrVorKalbung = addDays(st.expectedCalving, -set.schlachtVorKalbung);
     } else if (!out.mother.keineBelegung) {
       // Mutter noch nicht trächtig: Vorschlag erst nach positiver TU (Michael 16.12.).
-      // Ausnahme: Es ist klar, dass das Kalb 1 Jahr alt wird, bevor die Mutter wieder kalben kann
-      // (frühestmögliche Kalbung nach dem 1. Geburtstag) → Warnung + Vorschlag nach Altersgrenze.
+      // Ausnahme: Es ist absehbar, dass das Kalb vor dem regulären Termin (6 Wochen vor der frühestmöglichen
+      // nächsten Kalbung) 1 Jahr alt wird → Warnung + Vorschlag nach Altersgrenze (Michael 16.12.).
       const fruehBel = st.belegAbDate && st.belegAbDate > today ? st.belegAbDate : today;
       const fruehKalb = st.expectedCalving || addDays(fruehBel, st.tragezeit);
       const lage = st.expectedCalving ? 'belegt, TU offen' : 'noch nicht belegt';
       // ab diesem Tag ist es klar (stabil, damit der Termin nicht jeden Tag wandert)
-      const grenzeBel = addDays(out.geburtstag, -st.tragezeit + 1);
+      const grenzeBel = addDays(out.geburtstag, set.schlachtVorKalbung - st.tragezeit + 1);
       out.umstieg = st.expectedCalving ? st.lastBel.date
         : (st.belegAbDate && st.belegAbDate >= grenzeBel ? (st.lastCalving || k.birth) : grenzeBel);
-      if (fruehKalb > out.geburtstag) {
+      const regulaer = addDays(fruehKalb, -set.schlachtVorKalbung);
+      if (regulaer > out.geburtstag) {
         out.basis = 'alter';
-        out.jahrVorKalbung = fruehKalb;
+        out.jahrVorKalbung = regulaer;
         out.basisText = `${mw} ${lage}: Vorschlag nach Altersgrenze`;
       } else {
         out.basis = 'warten';
         out.basisText = `${mw} ${lage}: Vorschlag, sobald sie trächtig ist (positive TU)`
-          + (st.expectedCalving ? '' : `. Ist sie am ${fmtDate(out.umstieg)} noch nicht belegt, wird das Kalb vor ihrer nächsten Kalbung 1 Jahr alt: dann kommt eine Warnung mit Vorschlag`);
+          + (st.expectedCalving ? '' : `. Ist sie am ${fmtDate(out.umstieg)} noch nicht belegt, wird das Kalb vor dem regulären Termin 1 Jahr alt: dann kommt eine Warnung mit Vorschlag`);
         return out;
       }
     } else {
@@ -170,10 +171,10 @@ export function planCalf(k, ctx) {
     for (let d = nextWeekday(start, wd), i = 0; i < 30; d = addDays(d, 7), i++) if (free(d)) { out.proposal = d; break; }
     out.warnings.push('Kein Vorschlag mehr vor dem 1. Geburtstag möglich. Bitte entscheiden und den Händler frühzeitig informieren.');
   }
-  if (out.jahrVorKalbung) out.warnings.push(`Achtung! Das Kalb wird 1 Jahr alt, bevor die ${mw} wieder kalbt (${out.basis === 'sicher' ? '' : 'frühestens '}${fmtDate(out.jahrVorKalbung)}). Händler frühzeitig informieren.`);
+  if (out.jahrVorKalbung) out.warnings.push(`Achtung! Das Kalb wird vor dem regulären Schlachttermin 1 Jahr alt (6 Wochen vor der Kalbung der ${mw}: ${out.basis === 'sicher' ? '' : 'frühestens '}${fmtDate(out.jahrVorKalbung)}). Händler frühzeitig informieren.`);
   else if (out.nextCalving && out.ideal > out.latest) out.warnings.push(`Die nächste Kalbung der ${mw} kommt spät: Der Zieltermin (${fmtDate(out.ideal)}) liegt nach der Altersgrenze. Das Kalb muss vorher weg.`);
   if (out.nextCalving && out.bis < start) out.warnings.push(`Der Zieltermin (${fmtDate(out.ideal)}) ist schon vorbei: Die ${mw} kalbt bald, das Kalb sollte möglichst bald weg.`);
-  else if (out.nextCalving && out.proposal && out.proposal < out.von) out.warnings.push('Das Kalb muss früher als ideal weg (Altersgrenze oder Wartezeit), eventuell noch leicht.');
+  else if (out.nextCalving && !out.jahrVorKalbung && out.proposal && out.proposal < out.von) out.warnings.push('Das Kalb muss früher als ideal weg (Altersgrenze oder Wartezeit), eventuell noch leicht.');
   return out;
 }
 
@@ -273,7 +274,7 @@ export function schlachtTermine(act, ctx, push) {
     if (p.basis === 'sicher' && p.motherState && p.motherState.tu) dates.push(p.motherState.tu.date);
     if (p.jahrVorKalbung && p.umstieg) dates.push(p.umstieg);
     const date = dates.sort()[0];
-    push({ kind: 'schlacht-planen', date, animalId: k.id, title: p.jahrVorKalbung ? '⚠ Kalb wird vor der nächsten Kalbung 1 Jahr alt' : 'Schlachttermin planen und anmelden',
+    push({ kind: 'schlacht-planen', date, animalId: k.id, title: p.jahrVorKalbung ? '⚠ Kalb wird vor dem regulären Schlachttermin 1 Jahr alt' : 'Schlachttermin planen und anmelden',
       detail: `Vorschlag ${weekday(p.proposal)} ${fmtDate(p.proposal)}${p.jahrVorKalbung ? ' · Händler frühzeitig informieren' : ''}`, open: true, action: 'schlachtplan' });
   }
   for (const g of mehrereKaelber(act.filter(a => a.role === 'kuh'), ctx)) {
