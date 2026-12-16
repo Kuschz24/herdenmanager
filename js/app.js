@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.0.2';
+export const APP_VERSION = '4.0.3';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1128,7 +1128,8 @@ const SCHLACHT_FIELDS = [
   ['schlachtFenster', 'Fenster ± … Tage um den Zieltermin', 0, 42],
   ['sammelMax', 'Sammeltransport: höchstens … Tage Abweichung', 0, 42],
   ['zwillingTage', 'Zwei Kälber an einer Kuh: Erinnerung … Tage nach Geburt bzw. Zugang', 0, 120],
-  ['planVorlauf', 'An die Anmeldung spätestens … Tage vor dem Vorschlag erinnern', 0, 180]
+  ['planVorlauf', 'An die Anmeldung spätestens … Tage vor dem Vorschlag erinnern', 0, 180],
+  ['schlachtVorwarnung', 'An einen vergebenen Schlachttermin … Tage vorher erinnern', 0, 60]
 ];
 async function viewEinstellungen() {
   setTitle('Einstellungen');
@@ -2129,7 +2130,7 @@ function terminRowHtml(t, today) {
 }
 
 function termIcon(t) {
-  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚', 'schlacht-planen': '🗓', 'zwei-kaelber': '👥', zahlung: '💶' }[t.kind] || '📅';
+  return { belegung: '💉', 'neu-belegen': '💉', brunst: '💗', tu: '🔍', 'kalb-vor': '🐣', kalbung: '🐣', kastration: '✂️', wartezeit: '⛔', termin: '📌', schlachtung: '🚚', 'schlacht-vor': '🚚', 'schlacht-planen': '🗓', 'zwei-kaelber': '👥', zahlung: '💶' }[t.kind] || '📅';
 }
 
 function currentTermine() {

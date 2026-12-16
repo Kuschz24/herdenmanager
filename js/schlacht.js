@@ -16,7 +16,8 @@ export const SCHLACHT_DEFAULTS = {
   schlachtFenster: 14,    // Fenster ± Tage um den Zieltermin
   sammelMax: 14,          // Sammeltransport: höchstens … Tage Abweichung vom Zieltermin
   zwillingTage: 21,       // zwei Kälber an einer Kuh: Erinnerung … Tage nach Geburt bzw. Zugang
-  planVorlauf: 56         // spätestens … Tage vor dem Vorschlag an die Anmeldung erinnern
+  planVorlauf: 56,        // spätestens … Tage vor dem Vorschlag an die Anmeldung erinnern
+  schlachtVorwarnung: 7   // … Tage vor einem vergebenen Schlachttermin erinnern (Michael 16.12.)
 };
 
 const WT_LANG = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
