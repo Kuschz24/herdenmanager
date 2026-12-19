@@ -6,14 +6,14 @@ import * as db from './db.js';
 import { esc, todayIso, fmtDate, fmtDateTime, ageText, daysBetween, omParts, normOm, shortOm, animalLabel, sexText, parseDate, addDays, fmtShort, weekday, kwText } from './util.js';
 import { decodeBytes, parseAmaCsv, isRdvCsv, parseRdvCsv, isNachtragCsv, parseNachtragCsv } from './csv.js';
 import { buildTierlistePdf, buildTablePdf } from './pdf.js';
-import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
+import { DEFAULTS, EVENT_TYPES, BEHANDLUNG_ARTEN, BEHANDLUNG_DURCH, behandlungOffen, STATUS_TEXT, eventsOf, cowState, calvingDates, wartezeitBis, TU_MIN_TAGE, buildTermine, termineInRange } from './repro.js';
 import { createBackupFile, markBackupDone, lastBackup, readBackupFile, restoreBackup } from './backup.js';
 import { planCalf, datumWarnungen, mehrereKaelber, sammelVorschlaege, wochentagName, addYears } from './schlacht.js';
 import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.0.3';
+export const APP_VERSION = '4.1.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -239,14 +239,14 @@ function route() {
   closeAllModals();
   const h = location.hash.replace(/^#\/?/, '') || 'tiere';
   const [name, arg] = h.split('/');
-  const navName = name === 'tier' || name === 'start' ? 'tiere' : ['kalbeliste', 'sammeltu', 'schlachtplan'].includes(name) ? 'termine'
+  const navName = name === 'tier' || name === 'start' ? 'tiere' : ['kalbeliste', 'sammeltu', 'schlachtplan'].includes(name) ? 'termine' : name === 'behandlungen' ? 'tiere'
     : ['abrechnung', 'archivexport'].includes(name) ? 'archiv' : ['felder', 'futterexport'].includes(name) ? 'futter'
     : ['buchungen', 'import', 'sicherung', 'einstellungen'].includes(name) ? 'mehr' : name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
   window.scrollTo(0, 0);
   const views = { buchungen: viewBuchungen, start: viewTiere, tiere: viewTiere, archiv: viewArchiv, tier: viewTier, mehr: viewMehr,
     import: viewImport, sicherung: viewSicherung, einstellungen: viewEinstellungen, termine: viewTermine, kalbeliste: viewKalbeliste, sammeltu: viewSammelTu,
-    schlachtplan: viewSchlachtplan, abrechnung: viewAbrechnung, archivexport: viewArchivExport,
+    schlachtplan: viewSchlachtplan, behandlungen: viewBehandlungenNachtragen, abrechnung: viewAbrechnung, archivexport: viewArchivExport,
     futter: viewFutter, felder: viewFelder, futterexport: viewFutterExport };
   (views[name] || viewTiere)(arg ? decodeURIComponent(arg) : undefined);
 }
@@ -281,6 +281,8 @@ async function fillStrip() {
   }
   const tuN = tuDueCows().length;
   if (tuN) items.push(`<a class="strip-item strip-termin" href="#/sammeltu">🔍 TU fällig: ${tuN} ${tuN === 1 ? 'Kuh' : 'Kühe'} – eintragen ›</a>`);
+  const behN = events.filter(behandlungOffen).length;
+  if (behN) items.push(`<a class="strip-item strip-termin" href="#/behandlungen">🩺 ${behN} ${behN === 1 ? 'Behandlung' : 'Behandlungen'}: Tierarzt oder Eigenbehandlung? – nachtragen ›</a>`);
   if (animals.length) {
     const days = await db.getMeta('backupDays', 7);
     const last = await lastBackup();
@@ -1774,7 +1776,7 @@ function eventTitle(e) {
     case 'belegung': return `Belegung${e.stier ? ': ' + e.stier : ''}${e.sollKalbung ? ' · Soll-Kalbung ' + fmtShort(e.sollKalbung) : ''}`;
     case 'tu': return e.result === 'negativ' ? 'TU negativ – leer' : 'TU positiv – trächtig';
     case 'kalbung': return `Kalbung${e.verlauf ? ' · ' + e.verlauf : ''}`;
-    case 'behandlung': return `${e.art || 'Behandlung'}${e.mittel ? ': ' + e.mittel : ''}${Number(e.wartezeit) > 0 ? ` · Wartezeit ${e.wartezeit} T.` : ''}`;
+    case 'behandlung': return `${e.art || 'Behandlung'}${BEHANDLUNG_DURCH[e.durch] ? ' (' + BEHANDLUNG_DURCH[e.durch] + ')' : ''}${e.mittel ? ': ' + e.mittel : ''}${Number(e.wartezeit) > 0 ? ` · Wartezeit ${e.wartezeit} T.` : ''}`;
     case 'kastration': return `Kastration${e.methode ? ' · ' + e.methode : ''}`;
     case 'termin': return e.text || 'Termin';
     default: return e.type;
@@ -2035,12 +2037,17 @@ function editEvent(ev, after) {
           <label>Vater<input name="k_vater" value="${esc(st && st.lastBel ? st.lastBel.stier || '' : '')}"></label>
           <p class="muted small">Ohne Ohrmarke wird kein Kalb angelegt. Es kommt dann mit dem nächsten AMA-Import.</p></fieldset>` : ''}`;
       break;
-    case 'behandlung':
-      fields = `<label>Art<select name="art">${BEHANDLUNG_ARTEN.map(v => opt(v, v, ev.art || 'Tierarzt-Behandlung')).join('')}</select></label>
+    case 'behandlung': {
+      const durch = BEHANDLUNG_DURCH[ev.durch] ? ev.durch : 'tierarzt';
+      const art = BEHANDLUNG_ARTEN.includes(ev.art) ? ev.art : 'Medikament';
+      fields = `<input type="hidden" name="durch" value="${durch}">
+        <div class="seg seg-text" id="beh-durch">${Object.entries(BEHANDLUNG_DURCH).map(([v, l]) => `<button type="button" data-v="${v}" class="${durch === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <label>Art<select name="art">${BEHANDLUNG_ARTEN.map(v => opt(v, v, art)).join('')}</select></label>
         <label>Mittel / Diagnose<input name="mittel" value="${esc(ev.mittel)}"></label>
         <label>Wartezeit essbares Gewebe (Tage)<input type="number" name="wartezeit" min="0" max="999" inputmode="numeric" value="${esc(ev.wartezeit || '')}" placeholder="0"></label>
         <label>Betrag (€, optional)<input name="betrag" inputmode="decimal" value="${esc(ev.betrag)}"></label>`;
       break;
+    }
     case 'kastration':
       fields = `<label>Methode (optional)<input name="methode" value="${esc(ev.methode)}" placeholder="z. B. Gummiring, Zange, Tierarzt"></label>`;
       break;
@@ -2065,6 +2072,10 @@ function editEvent(ev, after) {
       $$('#tu-res button', wrap).forEach(x => x.classList.toggle('on', x === b));
       $('input[name="result"]', wrap).value = b.dataset.v;
     }));
+    $$('#beh-durch button', wrap).forEach(b => b.addEventListener('click', () => {
+      $$('#beh-durch button', wrap).forEach(x => x.classList.toggle('on', x === b));
+      $('input[name="durch"]', wrap).value = b.dataset.v;
+    }));
     $('#ef', wrap).addEventListener('submit', async e => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -2073,7 +2084,7 @@ function editEvent(ev, after) {
         toast(`Eine positive TU ist frühestens ${TU_MIN_TAGE} Tage nach der Belegung möglich (ab ${fmtDate(addDays(st.lastBel.date, TU_MIN_TAGE))}).`);
         return;
       }
-      ['quelle', 'stier', 'result', 'uhrzeit', 'verlauf', 'art', 'mittel', 'methode'].forEach(k => { if (f.has(k)) obj[k] = String(f.get(k)).trim(); });
+      ['quelle', 'stier', 'result', 'uhrzeit', 'verlauf', 'art', 'durch', 'mittel', 'methode'].forEach(k => { if (f.has(k)) obj[k] = String(f.get(k)).trim(); });
       if (f.has('betrag')) obj.betrag = String(f.get('betrag')).trim().replace(',', '.');
       if (f.has('wartezeit')) obj.wartezeit = Math.max(0, Number(f.get('wartezeit')) || 0);
       if (ev.type === 'termin') {
@@ -2284,6 +2295,53 @@ function viewSammelTu() {
     const pos = picked.filter(({ c }) => choice[c.id] === 'positiv').length;
     toast(`TU gespeichert: ${pos} trächtig, ${picked.length - pos} leer`);
     location.hash = '#/termine';
+  });
+}
+
+// ---------- Gebuchte Behandlungen umstellen: Tierarzt oder Eigenbehandlung (ab v4.1.0) ----------
+// Früher gab es die Art „Tierarzt-Behandlung“. Sie wird zu „Tierarzt“ + Art „Medikament“ vorgeschlagen,
+// bei allen anderen Behandlungen wählt Michael Tierarzt oder Eigenbehandlung selbst.
+function viewBehandlungenNachtragen() {
+  setTitle('Behandlungen umstellen');
+  const list = events.filter(behandlungOffen).sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+  const pick = {};
+  list.forEach(e => { pick[e.id] = { durch: BEHANDLUNG_DURCH[e.durch] ? e.durch : (e.art === 'Tierarzt-Behandlung' ? 'tierarzt' : ''),
+    art: BEHANDLUNG_ARTEN.includes(e.art) ? e.art : 'Medikament' }; });
+  const opt = (v, cur) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(v)}</option>`;
+  main().innerHTML = `
+    <a class="back" href="#/tiere">‹ Tiere</a>
+    ${list.length ? `<div class="card"><p class="small">Bei jeder Behandlung <b>Tierarzt</b> oder <b>Eigenbehandlung</b> antippen und die Art prüfen. Die frühere Art „Tierarzt-Behandlung“ ist schon auf „Tierarzt“ gestellt. Behandlungen ohne Auswahl bleiben offen.</p></div>
+    <div class="list">${list.map(e => { const a = byId[e.animalId]; const p = pick[e.id]; return `<div class="card tu-row" data-ev="${esc(e.id)}">
+      <div><b>${esc(a ? a.name || shortOm(a.om) : 'Tier unbekannt')}</b> ${a ? omHtml(a.om) : ''}</div>
+      <small class="muted">${fmtDate(e.date)} · bisher: ${esc(e.art || 'Behandlung')}${e.mittel ? ' · ' + esc(e.mittel) : ''}${Number(e.wartezeit) > 0 ? ` · Wartezeit ${e.wartezeit} T.` : ''}${e.note ? ' · ' + esc(e.note) : ''}</small>
+      <div class="seg seg-text">${Object.entries(BEHANDLUNG_DURCH).map(([v, l]) => `<button type="button" data-v="${v}" class="${p.durch === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="form"><label>Art<select data-art>${BEHANDLUNG_ARTEN.map(v => opt(v, p.art)).join('')}</select></label></div></div>`; }).join('')}</div>
+    <div class="btn-row sticky"><a class="btn" href="#/tiere">Abbrechen</a><button class="btn btn-primary" id="beh-save">Speichern</button></div>`
+    : '<p class="muted">Alle Behandlungen haben schon Tierarzt oder Eigenbehandlung.</p>'}`;
+  $$('[data-ev]').forEach(row => {
+    const p = pick[row.dataset.ev];
+    $$('.seg button', row).forEach(b => b.addEventListener('click', () => {
+      $$('.seg button', row).forEach(x => x.classList.toggle('on', x === b));
+      p.durch = b.dataset.v;
+    }));
+    $('[data-art]', row).addEventListener('change', ev => { p.art = ev.target.value; });
+  });
+  if (!$('#beh-save')) return;
+  $('#beh-save').addEventListener('click', async () => {
+    const done = list.filter(e => pick[e.id].durch);
+    if (!done.length) { toast('Bitte bei mindestens einer Behandlung Tierarzt oder Eigenbehandlung antippen.'); return; }
+    const now = Date.now();
+    for (const e of done) {
+      const obj = { ...e, durch: pick[e.id].durch, art: pick[e.id].art, updated: now };
+      await db.put('events', obj);
+      await db.journal('ereignis', 'events', obj.id, obj.animalId || null, eventTitle(obj) + ' (geändert)');
+    }
+    await reload();
+    requestPersist();
+    const rest = list.length - done.length;
+    toast(`${done.length} ${done.length === 1 ? 'Behandlung' : 'Behandlungen'} umgestellt${rest ? `, ${rest} noch offen` : ''}`);
+    location.hash = rest ? '#/behandlungen' : '#/tiere';
+    if (rest) viewBehandlungenNachtragen();
   });
 }
 

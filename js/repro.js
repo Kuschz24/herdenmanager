@@ -26,7 +26,11 @@ export const EVENT_TYPES = {
   termin: { label: 'Eigener Termin', icon: '📌' }
 };
 
-export const BEHANDLUNG_ARTEN = ['Tierarzt-Behandlung', 'Medikament', 'Fruchtbarkeitsbehandlung', 'Impfung', 'Entwurmung', 'Klauenpflege', 'Sonstiges'];
+export const BEHANDLUNG_ARTEN = ['Medikament', 'Fruchtbarkeitsbehandlung', 'Impfung', 'Entwurmung', 'Klauenpflege', 'Selen-Bolus', 'smaXtec-Bolus', 'Sonstiges'];
+// Wer hat behandelt? Ersetzt die frühere Art „Tierarzt-Behandlung“ (v4.1.0)
+export const BEHANDLUNG_DURCH = { tierarzt: 'Tierarzt', eigen: 'Eigenbehandlung' };
+// Behandlung aus der Zeit vor v4.1.0, bei der noch Tierarzt/Eigenbehandlung fehlt
+export const behandlungOffen = e => e.type === 'behandlung' && (!BEHANDLUNG_DURCH[e.durch] || !BEHANDLUNG_ARTEN.includes(e.art));
 
 const byDate = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.created || 0) - (b.created || 0);
 
