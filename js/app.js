@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.1.0';
+export const APP_VERSION = '4.1.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -381,7 +381,7 @@ function animalRow(a) {
   }
   else {
     const wz = wartezeitBis(a.id, events);
-    if (wz) sub.push(badge(`Wartezeit bis ${fmtShort(wz)}`, 'b-stop'));
+    if (wz) sub.push(badge(`⚠ Wartezeit bis ${fmtShort(wz)}`, 'b-wz'));
     if (a.schlachtDatum) sub.push(badge(`Schlachtung ${fmtShort(a.schlachtDatum)} · ${kwText(a.schlachtDatum)}`, 'b-schlacht'));
   }
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">

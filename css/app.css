@@ -185,6 +185,8 @@ a { color: var(--green); }
 /* Etappe 2 */
 .b-bel { background: #e3ecfa; color: #1f4f99; }
 .b-stop { background: #fde2e0; color: var(--red); }
+/* Wartezeit: kräftiges Orange als Warnfarbe, deutlich anders als „belegt“ (hellrot) */
+.b-wz { background: #f08c00; color: #fff; font-weight: 700; }
 .card.stop { background: #fde2e0; border: 1px solid #f1aaa4; color: var(--red); }
 .ev-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
 .ev-btns .btn { min-height: 52px; padding: 6px 4px; font-size: 15px; flex-direction: column; gap: 0; }
