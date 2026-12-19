@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.2.0';
+export const APP_VERSION = '4.2.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -421,27 +421,17 @@ function sortTiere(list, mode) {
   return list.filter(a => k.get(a.id)).sort((a, b) => k.get(a.id).localeCompare(k.get(b.id))).concat(rest);
 }
 
-// Termine-Kasten auf der Startseite: überfällig, heute und die nächsten Tage (max. 5), darunter „Alle Termine“
-const TERMBOX_TAGE = 3, TERMBOX_MAX = 5;
+// Großer Termine-Knopf auf der Startseite: nur die Anzahl (heute, ggf. überfällig), Tipp öffnet die Termine
 function fillTermBox() {
   const el = $('#termbox');
   if (!el) return;
   if (!animals.length) { el.hidden = true; return; }
-  const today = todayIso();
-  const all = allTermine();
-  const { overdue } = termineInRange(all, doneTermine, 'heute');
-  const { list } = termineInRange(all, doneTermine, 'woche');
-  const soon = list.filter(t => t.date <= addDays(today, TERMBOX_TAGE));
-  const items = [...overdue, ...soon];
-  const heute = soon.filter(t => t.date === today).length;
-  const head = [overdue.length ? `<span class="tb-over">${overdue.length} überfällig</span>` : '', `${heute} heute`,
-    `${soon.length - heute} in den nächsten ${TERMBOX_TAGE} Tagen`].filter(Boolean).join(' · ');
+  const { overdue, list } = termineInRange(allTermine(), doneTermine, 'heute');
+  const n = list.length;
   el.hidden = false;
-  el.innerHTML = `<a class="tb-head" href="#/termine"><span class="tb-title">📅 Termine</span><span class="tb-sum">${head}</span></a>
-    ${items.length ? `<div class="list">${items.slice(0, TERMBOX_MAX).map(t => terminRowHtml(t, today)).join('')}</div>`
-      : `<p class="tb-empty">Heute und in den nächsten ${TERMBOX_TAGE} Tagen steht nichts an.</p>`}
-    <a class="btn btn-primary btn-block" href="#/termine">${items.length > TERMBOX_MAX ? `Alle ${items.length} Termine ansehen ›` : 'Alle Termine ansehen ›'}</a>`;
-  $$('[data-t]', el).forEach(b => b.addEventListener('click', () => openTermin(all.find(t => t.key === b.dataset.t) || items.find(t => t.key === b.dataset.t))));
+  el.innerHTML = `<span class="tb-title">📅 Termine</span>
+    <span class="tb-sum">${n ? `${n} ${n === 1 ? 'Termin' : 'Termine'} heute` : 'heute keine Termine'}${overdue.length ? ` · <span class="tb-over">${overdue.length} überfällig</span>` : ''}</span>
+    <span class="tb-go">›</span>`;
 }
 
 function orderButton(cur, labels) {
@@ -458,7 +448,7 @@ function viewTiere(roleArg) {
   const cnt = { kuh: act.filter(a => a.role === 'kuh').length, kalb: act.filter(a => a.role === 'kalb').length, alle: act.length };
   main().innerHTML = `
     <div class="strip" id="strip" hidden></div>
-    <div class="card termbox" id="termbox" hidden></div>
+    <a class="termbox" id="termbox" href="#/termine" hidden></a>
     ${animals.length === 0 ? `<div class="card empty">
       <p><b>Noch keine Tiere erfasst.</b></p>
       <p>Am schnellsten geht es mit der AMA-Tierliste.</p>
