@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.1.1';
+export const APP_VERSION = '4.2.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -272,13 +272,7 @@ async function fillStrip() {
   const el = $('#strip');
   if (!el) return;
   const items = [];
-  const { overdue, list } = termineInRange(allTermine(), doneTermine, 'heute');
-  if (overdue.length || list.length) {
-    const parts = [];
-    if (list.length) parts.push(`${list.length} ${list.length === 1 ? 'Termin' : 'Termine'} heute`);
-    if (overdue.length) parts.push(`${overdue.length} überfällig`);
-    items.push(`<a class="strip-item strip-termin" href="#/termine">📅 ${parts.join(' · ')} ›</a>`);
-  }
+  // Termine stehen im eigenen Kasten darunter (fillTermBox)
   const tuN = tuDueCows().length;
   if (tuN) items.push(`<a class="strip-item strip-termin" href="#/sammeltu">🔍 TU fällig: ${tuN} ${tuN === 1 ? 'Kuh' : 'Kühe'} – eintragen ›</a>`);
   const behN = events.filter(behandlungOffen).length;
@@ -405,6 +399,51 @@ function sortByAge(list, order) {
   });
 }
 
+// Sortierung der Tierübersicht. Tiere ohne den jeweiligen Wert stehen hinten (nach Alter, älteste zuerst).
+const TIER_SORT = { alt: 'Älteste zuerst', jung: 'Jüngste zuerst', name: 'Name (A–Z)', kalbung: 'Nächste Kalbung', schlacht: 'Schlachtdatum',
+  termin: 'Nächster Termin', belegt: 'Am längsten belegt' };
+function sortTiere(list, mode) {
+  if (mode === 'alt' || mode === 'jung') return sortByAge(list, mode);
+  if (mode === 'name') return sortAnimals(list);
+  let key;
+  if (mode === 'kalbung') key = a => (a.role === 'kuh' ? stateOf(a).expectedCalving : null);
+  else if (mode === 'schlacht') key = a => a.schlachtDatum || null;
+  else if (mode === 'belegt') key = a => { const st = a.role === 'kuh' ? stateOf(a) : null; return st && st.status !== 'offen' && st.lastBel ? st.lastBel.date : null; };
+  else if (mode === 'termin') {
+    const next = {};
+    const today = todayIso();
+    allTermine().filter(t => t.animalId && !doneTermine[t.key] && (t.date >= today || t.open || (t.until && t.until >= today)))
+      .forEach(t => { const d = t.date < today ? today : t.date; if (!next[t.animalId] || d < next[t.animalId]) next[t.animalId] = d; });
+    key = a => next[a.id] || null;
+  } else return sortByAge(list, 'alt');
+  const k = new Map(list.map(a => [a.id, key(a) || null]));
+  const rest = sortByAge(list.filter(a => !k.get(a.id)), 'alt');
+  return list.filter(a => k.get(a.id)).sort((a, b) => k.get(a.id).localeCompare(k.get(b.id))).concat(rest);
+}
+
+// Termine-Kasten auf der Startseite: überfällig, heute und die nächsten Tage (max. 5), darunter „Alle Termine“
+const TERMBOX_TAGE = 3, TERMBOX_MAX = 5;
+function fillTermBox() {
+  const el = $('#termbox');
+  if (!el) return;
+  if (!animals.length) { el.hidden = true; return; }
+  const today = todayIso();
+  const all = allTermine();
+  const { overdue } = termineInRange(all, doneTermine, 'heute');
+  const { list } = termineInRange(all, doneTermine, 'woche');
+  const soon = list.filter(t => t.date <= addDays(today, TERMBOX_TAGE));
+  const items = [...overdue, ...soon];
+  const heute = soon.filter(t => t.date === today).length;
+  const head = [overdue.length ? `<span class="tb-over">${overdue.length} überfällig</span>` : '', `${heute} heute`,
+    `${soon.length - heute} in den nächsten ${TERMBOX_TAGE} Tagen`].filter(Boolean).join(' · ');
+  el.hidden = false;
+  el.innerHTML = `<a class="tb-head" href="#/termine"><span class="tb-title">📅 Termine</span><span class="tb-sum">${head}</span></a>
+    ${items.length ? `<div class="list">${items.slice(0, TERMBOX_MAX).map(t => terminRowHtml(t, today)).join('')}</div>`
+      : `<p class="tb-empty">Heute und in den nächsten ${TERMBOX_TAGE} Tagen steht nichts an.</p>`}
+    <a class="btn btn-primary btn-block" href="#/termine">${items.length > TERMBOX_MAX ? `Alle ${items.length} Termine ansehen ›` : 'Alle Termine ansehen ›'}</a>`;
+  $$('[data-t]', el).forEach(b => b.addEventListener('click', () => openTermin(all.find(t => t.key === b.dataset.t) || items.find(t => t.key === b.dataset.t))));
+}
+
 function orderButton(cur, labels) {
   return `<button class="btn btn-sort" id="order">⇅ ${cur === labels[0][0] ? labels[0][1] : labels[1][1]}</button>`;
 }
@@ -419,6 +458,7 @@ function viewTiere(roleArg) {
   const cnt = { kuh: act.filter(a => a.role === 'kuh').length, kalb: act.filter(a => a.role === 'kalb').length, alle: act.length };
   main().innerHTML = `
     <div class="strip" id="strip" hidden></div>
+    <div class="card termbox" id="termbox" hidden></div>
     ${animals.length === 0 ? `<div class="card empty">
       <p><b>Noch keine Tiere erfasst.</b></p>
       <p>Am schnellsten geht es mit der AMA-Tierliste.</p>
@@ -429,7 +469,7 @@ function viewTiere(roleArg) {
     <div class="toolbar">
       <input type="search" id="q" placeholder="Suchen: Name oder Nummer" value="${esc(listFilter.text)}">
     </div>
-    <div class="sortbar">${orderButton(listFilter.order, [['alt', 'Älteste zuerst'], ['jung', 'Jüngste zuerst']])}</div>
+    <div class="sortbar"><label class="sortsel">⇅ Sortieren<select id="order">${Object.entries(TIER_SORT).map(([k, l]) => `<option value="${k}" ${listFilter.order === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <div class="list" id="tlist"></div>
     <button class="fab" id="add" aria-label="Tier hinzufügen">＋</button>`;
   const draw = () => {
@@ -439,14 +479,15 @@ function viewTiere(roleArg) {
       ? [['Kühe', list.filter(a => a.role === 'kuh')], ['Kälber', list.filter(a => a.role === 'kalb')], ['Weitere', list.filter(a => a.role !== 'kuh' && a.role !== 'kalb')]]
       : [['', list]];
     $('#tlist').innerHTML = list.length ? groups.filter(g => g[1].length).map(([t, l]) =>
-      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortByAge(l, listFilter.order).map(animalRow).join('')).join('')
+      (t ? `<h3>${t} (${l.length})</h3>` : '') + sortTiere(l, listFilter.order).map(animalRow).join('')).join('')
       : `<p class="muted">${animals.length ? 'Kein Tier gefunden.' : 'Noch keine Tiere. Unter Mehr → Listen importieren einlesen.'}</p>`;
   };
   draw();
   $('#q').addEventListener('input', e => { listFilter.text = e.target.value; draw(); });
   $$('.chip').forEach(c => c.addEventListener('click', () => { listFilter.role = c.dataset.role; viewTiere(); }));
-  $('#order').addEventListener('click', () => { listFilter.order = listFilter.order === 'alt' ? 'jung' : 'alt'; viewTiere(); });
+  $('#order').addEventListener('change', e => { listFilter.order = e.target.value; draw(); });
   $('#add').addEventListener('click', () => editAnimal(null));
+  fillTermBox();
   fillStrip();
 }
 

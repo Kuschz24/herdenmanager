@@ -236,3 +236,15 @@ h3.sec { margin: 16px 4px 6px; }
 .feld-line input[data-k="ha"] { flex: 1; }
 .feld-line .btn, .beleg-line .btn-danger-outline { flex: none; }
 .beleg-line .btn:first-child { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Termine-Kasten auf der Startseite (v4.2.0): kräftig grün umrandet, eigener Kopf */
+.termbox { border: 2px solid var(--green); padding: 0 0 12px; overflow: hidden; }
+.termbox .tb-head { display: flex; flex-direction: column; gap: 2px; background: var(--green); color: #fff; padding: 12px 14px; text-decoration: none; }
+.termbox .tb-title { font-size: 21px; font-weight: 800; }
+.termbox .tb-sum { font-size: 15px; opacity: .95; }
+.termbox .tb-over { background: #fff; color: var(--red); border-radius: 8px; padding: 0 6px; font-weight: 700; }
+.termbox .list { padding: 10px 10px 0; }
+.termbox .tb-empty { margin: 12px 14px 0; color: var(--muted); }
+.termbox > .btn { margin: 10px 10px 0; width: calc(100% - 20px); }
+.sortsel { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--green-d); }
+.sortsel select { min-height: 40px; border-radius: 10px; border: 1px solid var(--line); padding: 4px 8px; font: inherit; background: #fff; }
