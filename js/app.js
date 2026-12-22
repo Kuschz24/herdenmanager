@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.2.1';
+export const APP_VERSION = '4.3.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -381,7 +381,7 @@ function animalRow(a) {
   return `<a class="row" href="#/tier/${encodeURIComponent(a.id)}">
     ${a.role === 'kuh' ? '<span class="row-icon">🐄</span>' : sexIcon(a)}
     <span class="row-main"><b>${esc(a.name || '(ohne Name)')}</b> ${omHtml(a.om)}${a.role === 'kalb' && a.damType === 'amme' ? ' ' + badge('Ammenkalb', 'b-amme') : ''}
-      <small>${sub.join(' · ')}</small></span>
+      <small>${sub.filter(Boolean).join(' · ')}</small></span>
     <span class="row-go">›</span></a>`;
 }
 
@@ -1564,12 +1564,14 @@ const NACH_LABEL = { tu: 'TU', belegung: 'Belegung', kalbung: 'Kalbung', brunst:
 // „Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=29.03.2026“ → Objekt mit kleinen Schlüsseln
 function nachKv(wert) {
   const o = {};
-  String(wert || '').split(/[,|]/).forEach(p => {
+  String(wert || '').split(/\|/.test(wert || '') ? '|' : /,\s*(?=[^,=:]+[=:])/).forEach(p => {
     const m = p.match(/^\s*([^=:]+)\s*[=:]\s*(.*?)\s*$/);
     if (m) o[m[1].toLowerCase().replace(/[^a-zäöü]/g, '')] = m[2];
   });
   return o;
 }
+
+const nachNum = s => { const n = Number(String(s || '').replace(/\s/g, '').replace(',', '.')); return s && Number.isFinite(n) ? n : null; };
 
 function nachItems() {
   const st = nachState;
@@ -1596,9 +1598,27 @@ function nachItems() {
       if (!ex && role === 'kalb') {
         if (amme) { a.damType = 'amme'; a.damId = amme.id; a.ammeZukaufDatum = zug; }
         else if (mutter) { a.damType = 'leiblich'; a.damId = mutter.id; a.motherOm = mutter.om; }
+        else if (kv.mutter) a.motherOm = normOm(kv.mutter); // Mutter nicht (mehr) in der App
       }
-      const it = { r, a, take: !st.off.has(r.line), same: !!ex, isNew: !ex, warn: '',
-        text: `Neues Tier: ${ROLLEN[role]}${a.sex ? ' ' + (a.sex === 'M' ? '♂' : '♀') : ''}, geb. ${fmtDate(r.date)}${a.breed ? ', ' + a.breed : ''}${amme ? `, Ammenkalb bei ${amme.name || shortOm(amme.om)}` : ''}${mutter ? `, Mutter ${mutter.name || shortOm(mutter.om)}` : ''}${zug ? `, Zugang ${fmtDate(zug)}` : ''}` };
+      if (!ex && kv.herkunft) a.origin = /zukauf/i.test(kv.herkunft) ? 'zukauf' : 'nachzucht';
+      // Tier schon in der App: nur leere Felder ergänzen
+      let patch = null;
+      if (ex) {
+        const p = {};
+        if (!ex.birth && r.date) p.birth = r.date;
+        if (!ex.sex && /^[MW]/.test(sexRaw)) p.sex = sexRaw[0];
+        if (!ex.breed && kv.rasse) p.breed = kv.rasse;
+        if (!ex.name && r.name) p.name = r.name;
+        if (!ex.zugang && zug) p.zugang = zug;
+        if (ex.role === 'kalb' && !ex.damId && amme) Object.assign(p, { damType: 'amme', damId: amme.id, ammeZukaufDatum: ex.ammeZukaufDatum || zug });
+        else if (ex.role === 'kalb' && !ex.damId && mutter) Object.assign(p, { damType: 'leiblich', damId: mutter.id, motherOm: mutter.om });
+        if (Object.keys(p).length) patch = p;
+      }
+      const ergaenzt = patch ? [patch.birth && `geb. ${fmtDate(patch.birth)}`, patch.name && `Name ${patch.name}`, patch.sex && (patch.sex === 'M' ? '♂' : '♀'), patch.breed && `Rasse ${patch.breed}`,
+        patch.damType === 'amme' && `Ammenkalb bei ${amme.name || shortOm(amme.om)}`, patch.damType === 'leiblich' && `Mutter ${mutter.name || shortOm(mutter.om)}`,
+        patch.zugang && `Zugang ${fmtDate(patch.zugang)}`].filter(Boolean).join(', ') : '';
+      const it = { r, a, take: !st.off.has(r.line), same: !!ex && !patch, isNew: !ex, patch, warn: '',
+        text: ex ? (patch ? `Ergänzen: ${ergaenzt}` : 'Tier') : `Neues Tier: ${ROLLEN[role]}${a.sex ? ' ' + (a.sex === 'M' ? '♂' : '♀') : ''}${r.date ? `, geb. ${fmtDate(r.date)}` : ''}${a.breed ? ', ' + a.breed : ''}${amme ? `, Ammenkalb bei ${amme.name || shortOm(amme.om)}` : ''}${mutter ? `, Mutter ${mutter.name || shortOm(mutter.om)}` : ''}${zug ? `, Zugang ${fmtDate(zug)}` : ''}` };
       if (kv.amme && !amme) it.warn = 'Amme nicht in der App gefunden – bitte später zuordnen.';
       if (!ex) byOm[r.om] = a;
       if (!ex && !it.take) offNew.add(a.id);
@@ -1612,11 +1632,17 @@ function nachItems() {
     const note = r.note || '';
     if (offNew.has(a.id)) { it.blocked = true; it.text = NACH_LABEL[r.art]; it.warn = 'Das Tier wird nicht angelegt.'; items.push(it); continue; }
     if (r.art === 'abgang') {
-      const art = ABGANG_ARTEN.find(x => x.toLowerCase().startsWith((r.wert || 'Sonstiges').toLowerCase().slice(0, 5))) || 'Sonstiges';
-      it.text = `Abgang ${fmtDate(r.date)}: ${art}${note ? ' · ' + note : ''} – kommt ins Archiv`;
+      const kv = nachKv(r.wert);
+      const art = ABGANG_ARTEN.find(x => x.toLowerCase().startsWith((kv.art || r.wert || 'Sonstiges').toLowerCase().slice(0, 5))) || 'Sonstiges';
+      const extra = {};
+      if (art === 'Schlachtung' && kv.kalt) extra.schlacht = { kategorie: kv.kategorie || '', warmG: nachNum(kv.warm), kaltG: nachNum(kv.kalt), hk: (kv.hk || '').toUpperCase(), fk: kv.fk || '',
+        preisKg: nachNum(kv.preis), wert: nachNum(kv.wert), bruttoKg: null, bruttoWert: nachNum(kv.brutto), nummer: '' };
+      if (art === 'Verkauf zur Weitermast' && (kv.händler || kv.gewicht || kv.preis)) extra.verkauf = { haendler: kv.händler || '', gewicht: nachNum(kv.gewicht), preis: nachNum(kv.preis) };
+      const kurz = abgangKurz({ abgang: extra });
+      it.text = `Abgang ${fmtDate(r.date)}: ${art}${kurz ? ' · ' + kurz : ''}${note ? ' · ' + note : ''} – kommt ins Archiv`;
       it.same = a.status === 'archiv';
       it.flag = 'abgang';
-      it.abgang = { datum: r.date, art, notiz: note, quelle: 'Nachtrag' };
+      it.abgang = { datum: r.date, art, notiz: note, quelle: 'Nachtrag', ...extra };
       items.push(it);
       continue;
     }
@@ -1634,15 +1660,24 @@ function nachItems() {
       it.ev = { type: 'tu', date: r.date, result, note };
     } else if (r.art === 'belegung') {
       const est = /gesch/i.test(r.wert);
-      it.text = `Belegung ${fmtDate(r.date)}${est ? ' (Datum geschätzt)' : ''}${note ? ' · ' + note : ''}`;
+      const kv = nachKv(r.wert);
+      const stier = kv.stier || (/=/.test(r.wert) ? '' : note);
+      const bn = /=/.test(r.wert) ? note : '';
+      it.text = `Belegung ${fmtDate(r.date)}${est ? ' (Datum geschätzt)' : ''}${stier ? ' · ' + stier : ''}${bn ? ' · ' + bn : ''}`;
       const ex = evs.find(e => e.type === 'belegung' && e.date === r.date);
-      it.same = !!ex && !!ex.geschaetzt === est;
-      if (ex && !it.same) it.update = { ...ex, geschaetzt: est };
-      it.ev = { type: 'belegung', date: r.date, stier: note, note: '', geschaetzt: est, quelle: 'nachtrag' };
+      const stierNeu = !!ex && !!kv.stier && !ex.stier; // Belegung aus der RDV-Liste: Stier ergänzen
+      it.same = !!ex && !!ex.geschaetzt === est && !stierNeu;
+      if (ex && !it.same) it.update = { ...ex, geschaetzt: est, stier: ex.stier || kv.stier || '' };
+      if (stierNeu) it.text = `Belegung ${fmtDate(r.date)}: Stier ${kv.stier} ergänzen`;
+      it.ev = { type: 'belegung', date: r.date, stier, note: bn, geschaetzt: est, quelle: 'nachtrag' };
     } else if (r.art === 'kalbung') {
-      it.text = `Kalbung ${fmtDate(r.date)}`;
-      it.same = calvingDates(a, animals, eventsOf(events, a.id)).some(d => Math.abs(daysBetween(d, r.date)) <= 3);
-      it.ev = { type: 'kalbung', date: r.date, note };
+      it.text = `Kalbung ${fmtDate(r.date)}${r.wert ? ' · ' + r.wert : ''}${note ? ' · ' + note : ''}`;
+      const near = d => Math.abs(daysBetween(d, r.date)) <= 3;
+      const ex = evs.find(e => e.type === 'kalbung' && near(e.date));
+      const mehr = !!(r.wert || note);
+      if (ex && ((r.wert && !ex.verlauf) || (note && !ex.note))) it.update = { ...ex, verlauf: ex.verlauf || r.wert || '', note: ex.note || note };
+      it.same = ex ? !it.update : !mehr && calvingDates(a, animals, evs).some(near);
+      it.ev = { type: 'kalbung', date: r.date, verlauf: r.wert || '', note, quelle: 'nachtrag' };
     } else if (r.art === 'brunst') {
       it.text = `Brunst ${fmtDate(r.date)}`;
       it.same = evs.some(e => e.type === 'brunst' && e.date === r.date);
@@ -1665,10 +1700,15 @@ function nachItems() {
       if (a.role === 'kalb' && a.birth && daysBetween(a.birth, r.date) > 365) it.warn = `Das Kalb ist dann über 1 Jahr alt (${daysBetween(a.birth, r.date)} Tage).`;
       it.flag = 'schlacht';
     } else if (r.art === 'behandlung') {
-      const wz = Math.max(0, parseInt(r.wert, 10) || 0);
-      it.text = `Behandlung ${fmtDate(r.date)}${note ? ': ' + note : ''}${wz ? ` · Wartezeit ${wz} Tage` : ''}`;
-      it.same = evs.some(e => e.type === 'behandlung' && e.date === r.date && (e.mittel || '') === note);
-      it.ev = { type: 'behandlung', date: r.date, art: 'Medikament', mittel: note, wartezeit: wz, note: '' };
+      const kv = nachKv(r.wert);
+      const mitKv = /=/.test(r.wert);
+      const wz = Math.max(0, parseInt(mitKv ? kv.wartezeit : r.wert, 10) || 0);
+      const mittel = mitKv ? kv.mittel || '' : note;
+      const art = BEHANDLUNG_ARTEN.find(x => x.toLowerCase() === (kv.art || '').toLowerCase()) || 'Medikament';
+      const durch = /^tier/i.test(kv.durch || '') ? 'tierarzt' : /^eigen/i.test(kv.durch || '') ? 'eigen' : '';
+      it.text = `${mitKv ? art : 'Behandlung'} ${fmtDate(r.date)}${mittel ? ': ' + mittel : ''}${wz ? ` · Wartezeit ${wz} Tage` : ''}${mitKv && note ? ' · ' + note : ''}`;
+      it.same = evs.some(e => e.type === 'behandlung' && e.date === r.date && (e.mittel || '') === mittel);
+      it.ev = { type: 'behandlung', date: r.date, art, mittel, wartezeit: wz, note: mitKv ? note : '', quelle: 'nachtrag', ...(durch ? { durch } : {}) };
     }
     if (it.warn && /wird nicht übernommen/.test(it.warn)) it.blocked = true;
     if (a.virtual && it.flag === 'schlacht' && it.warn) it.warn = '';
@@ -1690,13 +1730,15 @@ function drawNachtragPreview() {
     ${neu.length ? '' : noChangeHtml(st.fileName || 'Nachtrag-Datei')}
     <div class="card"><p><b>${esc(st.fileName || 'Nachtrag')}</b>: ${st.parsed.rows.length} Angaben gelesen.</p>
       <p>${neu.length} neu · ${same.length} schon in der App${blocked.length ? ` · ${blocked.length} nicht möglich` : ''}</p></div>
-    ${Object.values(groups).map(list => `<div class="imp"><div><b>${esc(list[0].a.name || '(ohne Name)')}</b> ${omHtml(list[0].a.om)}</div>
+    ${neu.length > 40 ? '<p class="muted small">Tier antippen, um die einzelnen Angaben zu sehen und abzuwählen.</p>' : ''}
+    ${Object.values(groups).map(list => `<div class="imp">${neu.length > 40 ? '<details><summary>' : '<div>'}<b>${esc(list[0].a.name || '(ohne Name)')}</b> ${omHtml(list[0].a.om)}${neu.length > 40
+      ? ` <span class="muted small">${list.some(i => i.flag === 'abgang') ? 'Archiv · ' : ''}${list.length} ${list.length === 1 ? 'Angabe' : 'Angaben'}</span></summary>` : '</div>'}
       ${list.map(i => `<label class="check"><input type="checkbox" data-nach="${i.r.line}" ${i.take ? 'checked' : ''}>
-        <span>${esc(i.text)}${i.warn ? `<small class="warn-text">${esc(i.warn)}</small>` : ''}</span></label>`).join('')}</div>`).join('')}
+        <span>${esc(i.text)}${i.warn ? `<small class="warn-text">${esc(i.warn)}</small>` : ''}</span></label>`).join('')}${neu.length > 40 ? '</details>' : ''}</div>`).join('')}
     ${blocked.length ? `<p class="warn-text small">Nicht übernommen: ${blocked.map(i => esc(`${i.a.name || shortOm(i.a.om)}: ${i.text} – ${i.warn}`)).join('<br>')}</p>` : ''}
     ${same.length ? `<p class="muted small">Schon in der App: ${same.map(i => esc(`${i.a.name || shortOm(i.a.om)} (${i.text})`)).join(', ')}</p>` : ''}
     ${skipped.length ? `<p class="warn-text small">${skipped.map(esc).join('<br>')}</p>` : ''}
-    <p class="muted small">Der Nachtrag fügt nur hinzu und löscht nichts. Jede Angabe lässt sich danach beim Tier ändern oder löschen.</p>
+    <p class="muted small">Der Nachtrag ergänzt nur und löscht nichts. Jede Angabe lässt sich danach beim Tier ändern oder löschen.</p>
     ${neu.length ? `<div class="btn-row sticky"><button class="btn" id="cancel">Abbrechen</button><button class="btn btn-primary" id="apply">Übernehmen</button></div>`
       : `<div class="btn-row sticky"><button class="btn btn-primary btn-block" id="cancel">Zurück</button></div>`}`;
   $$('[data-nach]').forEach(c => c.addEventListener('change', () => {
@@ -1718,6 +1760,11 @@ async function applyNachtrag() {
     if (i.isNew) {
       const { virtual, ...a } = i.a;
       anOut[a.id] = { ...a, created: now, updated: now };
+      n++;
+      continue;
+    }
+    if (i.patch) {
+      anOut[i.a.id] = { ...(anOut[i.a.id] || i.a), ...i.patch, updated: now };
       n++;
       continue;
     }
@@ -1833,6 +1880,7 @@ function reproHtml(a) {
     else facts.push(['Stand', `<b>${st.status === 'offen' && st.lastCalving && !st.negTu ? 'gekalbt' : STATUS_TEXT[st.status]}</b>${st.status === 'belegt' ? ` <span class="muted">(Tag ${daysBetween(st.lastBel.date, todayIso())}, TU offen)</span>` : ''}`]);
     if (st.lastCalving) facts.push(['Letzte Kalbung', `${fmtDate(st.lastCalving)} <span class="muted">(Tag ${st.dpp})</span>`]);
     if (st.belegungen.length) facts.push(['Belegungen seit Kalbung', `${st.belegungen.length}${st.failedIds.size ? ` (${st.failedIds.size} gescheitert)` : ''}${st.lastBel ? ', laufend vom ' + fmtDate(st.lastBel.date) : ''}`]);
+    if (st.belegungenGesamt > st.belegungen.length) facts.push(['Belegungen gesamt', `${st.belegungenGesamt}${st.failedAll.size ? ` (${st.failedAll.size} gescheitert)` : ''}`]);
     if (st.expectedCalving) facts.push(['Soll-Kalbedatum', `${sollHtml(st)}${st.vorlaeufig ? ' <span class="muted">(noch keine positive TU)</span>' : ''}`]);
     if (st.status === 'offen' && st.zielDate && !a.keineBelegung) {
       const diff = daysBetween(todayIso(), st.zielDate);
@@ -1969,13 +2017,7 @@ function editSchlacht(a, after) {
 
 function eventsCardHtml(a) {
   const list = eventsOf(events, a.id).reverse();
-  const failed = a.role === 'kuh' ? stateOf(a).failedIds : new Set();
-  // gescheiterte Belegungen auch aus früheren Zyklen markieren
-  const bels = list.filter(e => e.type === 'belegung').reverse();
-  bels.forEach((b, i) => {
-    const next = bels[i + 1];
-    if (list.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date))) failed.add(b.id);
-  });
+  const failed = a.role === 'kuh' ? stateOf(a).failedAll : new Set(); // auch aus früheren Zyklen
   return `<div class="card"><h3>Ereignisse</h3>
     <div class="list">${list.map(e => eventRowHtml(e, failed.has(e.id))).join('') || '<p class="muted">Noch keine Ereignisse.</p>'}</div></div>`;
 }
@@ -2753,7 +2795,7 @@ function abgangCardHtml(a) {
     if (s.kategorie) f.push(['Kategorie', esc(s.kategorie)]);
     if (s.warmG || s.kaltG) f.push(['Gewicht', `${s.warmG ? kg(s.warmG) + ' warm' : ''}${s.warmG && s.kaltG ? ', ' : ''}${s.kaltG ? '<b>' + kg(s.kaltG) + ' kalt</b>' : ''}`]);
     if (klasse(s)) f.push(['Klasse', `<b>${esc(klasse(s))}</b> <span class="muted">(Handelsklasse ${esc(s.hk || '–')}, Fettklasse ${esc(s.fk || '–')})</span>`]);
-    if (s.preisKg) f.push(['Preis netto', `${s.preisKg.toFixed(2).replace('.', ',')} €/kg · Wert ${euro(s.wert)}`]);
+    if (s.preisKg) f.push(['Preis netto', `${s.preisKg.toFixed(2).replace('.', ',')} €/kg${s.wert ? ` · Wert ${euro(s.wert)}` : ''}`]);
     if (s.bruttoKg || s.bruttoWert) f.push(['Preis brutto', `${s.bruttoKg ? s.bruttoKg.toFixed(2).replace('.', ',') + ' €/kg · ' : ''}<b>${euro(s.bruttoWert)}</b>`]);
     if (s.abzuege && s.abzuege.length) f.push(['Abzüge', `<details><summary>${euro(s.abzugSumme)}</summary>${s.abzuege.map(x => `<span class="small">${esc(x.text)}: ${euro(x.wert)}</span>`).join('<br>')}</details>`]);
     if (s.nummer) f.push(['Gutschrift', `Nr. ${esc(s.nummer)}${s.gutschriftDatum ? ' vom ' + fmtDate(s.gutschriftDatum) : ''}${s.tiereAufGutschrift > 1 ? ` (${s.tiereAufGutschrift} Tiere)` : ''}`]);

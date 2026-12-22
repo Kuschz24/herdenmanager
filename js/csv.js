@@ -118,11 +118,13 @@ export function parseRdvCsv(text) {
 
 // Nachtrag-Datei: einzelne Angaben je Tier, z. B. von Claude aus Antworten im Chat erstellt.
 // Erste Zeile „Herdenmanager-Nachtrag“, danach Kopfzeile Ohrmarke;Name;Art;Datum;Wert;Notiz
-// Arten: TU (Wert positiv/negativ), Belegung (Wert „geschätzt“ möglich, Notiz = Stier/Herkunft),
-// Kalbung, Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin,
-// Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel),
-// Tier (neues Tier, Datum = Geburt, Wert z. B. „Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=29.03.2026“),
-// Abgang (Wert = Schlachtung / Verkauf zur Weitermast / Verendung / Sonstiges, Notiz)
+// Arten: TU (Wert positiv/negativ), Belegung (Wert „geschätzt“ möglich, Notiz = Stier/Herkunft; oder Wert „Stier=…“, dann bleibt die Notiz Notiz),
+// Kalbung (Wert = Verlauf, z. B. Totgeburt), Brunst, Kastration (Wert „entfällt“ möglich), Schlachttermin,
+// Behandlung (Wert = Wartezeit in Tagen, Notiz = Mittel; oder Wert „Art=Impfung|Durch=Tierarzt|Mittel=…|Wartezeit=0“),
+// Tier (neues Tier oder fehlende Angaben ergänzen, Datum = Geburt, darf fehlen, Wert z. B. „Rolle=Kalb, Geschlecht=M, Rasse=PI, Amme=AT…, Zugang=29.03.2026“),
+// Abgang (Wert = Schlachtung / Verkauf zur Weitermast / Verendung / Sonstiges, Notiz; oder mit Daten
+// „Art=Schlachtung|Kategorie=…|Warm=…|Kalt=…|HK=U|FK=2|Preis=7,70|Wert=…|Brutto=…“ bzw. „Art=Verkauf zur Weitermast|Händler=…|Gewicht=…|Preis=…“)
+// Mehrere Angaben im Wert mit „|“ trennen, wenn Kommazahlen vorkommen.
 export function isNachtragCsv(text) {
   return /^\s*"?herdenmanager-nachtrag/i.test(text);
 }
@@ -133,6 +135,12 @@ const NACH_ARTEN = { tu: 'tu', trachtigkeitsuntersuchung: 'tu', trächtigkeitsun
 
 export function parseNachtragCsv(text) {
   const lines = text.split(/\r?\n/).filter(l => l.trim() !== '').slice(1);
+  // Zeile „Format;2“ (ab v4.3.0): ältere App-Versionen lehnen solche Dateien ab, statt sie falsch zu lesen
+  const fmt = (lines[0] || '').match(/^\s*"?format"?\s*;\s*"?(\d+)/i);
+  if (fmt) {
+    if (Number(fmt[1]) > 2) throw new Error('Diese Nachtrag-Datei braucht eine neuere App-Version.');
+    lines.shift();
+  }
   if (!lines.length) throw new Error('Die Nachtrag-Datei ist leer.');
   const first = lines[0];
   const delim = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
@@ -158,7 +166,7 @@ export function parseNachtragCsv(text) {
     if (!/^[A-Z]{2}\d{6,}$/.test(om)) { problems.push(`Zeile ${i + 2}: Ohrmarke „${get('om')}“ nicht erkannt`); continue; }
     if (!art) { problems.push(`Zeile ${i + 2}: Art „${artRaw}“ unbekannt`); continue; }
     const wert = get('wert');
-    if (!date && !(art === 'kastration' && /entf/i.test(wert))) { problems.push(`Zeile ${i + 2}: Datum fehlt oder ist ungültig`); continue; }
+    if (!date && !(art === 'tier' && !get('date')) && !(art === 'kastration' && /entf/i.test(wert))) { problems.push(`Zeile ${i + 2}: Datum fehlt oder ist ungültig`); continue; }
     rows.push({ line: i + 2, om, name: get('name'), art, date, wert, note: get('note') });
   }
   return { rows, problems };
