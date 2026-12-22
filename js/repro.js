@@ -53,6 +53,33 @@ export function calvingDates(cow, animals, evs) {
   return out;
 }
 
+// Gescheiterte Belegungen einer Kuh über alle Zyklen (Set mit Ereignis-Nummern):
+// - danach kam eine negative TU (vor der nächsten Belegung), oder
+// - sie musste vor der nächsten Kalbung noch einmal belegt werden.
+// Steht die Kalbung schon fest, gilt die Belegung als erfolgreich, die zeitlich am besten zur Kalbung passt.
+export function failedBelegungen(evs, calvings, tragezeit) {
+  const failed = new Set();
+  const bels = evs.filter(e => e.type === 'belegung');
+  const grenzen = [...calvings, null]; // null = laufender Zyklus
+  grenzen.forEach((ende, z) => {
+    const start = z ? calvings[z - 1] : '';
+    const list = bels.filter(e => e.date > start && (!ende || e.date <= ende));
+    let ok = null;
+    if (ende) {
+      const abw = e => Math.abs(daysBetween(e.date, ende) - tragezeit);
+      ok = list.filter(e => abw(e) <= 25).sort((a, b) => abw(a) - abw(b))[0] || null;
+    }
+    list.forEach((b, i) => {
+      const next = list[i + 1];
+      const neg = evs.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date) && (!ende || e.date <= ende));
+      // zweite Besamung in derselben Brunst (bis 3 Tage) ist kein neuer Versuch nach einem Fehlschlag
+      const nochmal = !!next && daysBetween(b.date, next.date) > 3;
+      if (ok ? Math.abs(daysBetween(b.date, ok.date)) > 3 : (neg || nochmal)) failed.add(b.id);
+    });
+  });
+  return failed;
+}
+
 // Zustand einer Kuh im aktuellen Zyklus (seit der letzten Kalbung)
 export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const evs = eventsOf(allEvents, cow.id);
@@ -60,18 +87,14 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const lastCalving = calvings[calvings.length - 1] || null;
   const cyc = evs.filter(e => !lastCalving || e.date > lastCalving);
   const belegungen = cyc.filter(e => e.type === 'belegung');
-  // Gescheiterte Belegung: danach kam eine negative TU (vor der nächsten Belegung).
-  // Sie zählt nur noch für die Statistik als Versuch, nicht mehr als laufende Belegung.
-  const failedIds = new Set();
-  belegungen.forEach((b, i) => {
-    const next = belegungen[i + 1];
-    if (cyc.some(e => e.type === 'tu' && e.result === 'negativ' && e.date >= b.date && (!next || e.date < next.date))) failedIds.add(b.id);
-  });
+  const tragezeit = Number(cow.tragezeit) || set.tragezeit;
+  // Gescheiterte Belegungen zählen nur noch für die Statistik als Versuch, nicht mehr als laufende Belegung.
+  const failedAll = failedBelegungen(evs, calvings, tragezeit);
+  const failedIds = new Set(belegungen.filter(b => failedAll.has(b.id)).map(b => b.id));
   const lastAny = belegungen[belegungen.length - 1] || null;
   const lastBel = lastAny && !failedIds.has(lastAny.id) ? lastAny : null;
   const tu = lastBel ? cyc.filter(e => e.type === 'tu' && e.result !== 'negativ' && e.date >= lastBel.date).pop() || null : null;
   const negTu = lastAny && !lastBel ? cyc.filter(e => e.type === 'tu' && e.result === 'negativ' && e.date >= lastAny.date).pop() || null : null;
-  const tragezeit = Number(cow.tragezeit) || set.tragezeit;
   const intervall = Number(cow.brunstIntervall) || set.brunstIntervall;
 
   let status = 'offen';
@@ -118,7 +141,7 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   const fruchtbBeh = evs.filter(e => e.type === 'behandlung' && e.art === 'Fruchtbarkeitsbehandlung');
 
   return {
-    status, failedIds, negTu, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
+    status, failedIds, failedAll, belegungenGesamt: evs.filter(e => e.type === 'belegung' && !e.geschaetzt).length, negTu, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
     expectedCalving, vorlaeufig: status === 'belegt', nextBrunst, zkz, zkzLast: zkz[zkz.length - 1] ?? null, zkzAvg,
     versuche, versucheAvg: versuche.length ? versuche.reduce((s, x) => s + x, 0) / versuche.length : null,
     fruchtbBehZyklus: fruchtbBeh.filter(e => !lastCalving || e.date > lastCalving).length,
