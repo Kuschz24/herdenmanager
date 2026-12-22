@@ -1598,6 +1598,7 @@ function nachItems() {
       if (!ex && role === 'kalb') {
         if (amme) { a.damType = 'amme'; a.damId = amme.id; a.ammeZukaufDatum = zug; }
         else if (mutter) { a.damType = 'leiblich'; a.damId = mutter.id; a.motherOm = mutter.om; }
+        else if (kv.mutter) a.motherOm = normOm(kv.mutter); // Mutter nicht (mehr) in der App
       }
       if (!ex && kv.herkunft) a.origin = /zukauf/i.test(kv.herkunft) ? 'zukauf' : 'nachzucht';
       // Tier schon in der App: nur leere Felder ergänzen
@@ -2794,7 +2795,7 @@ function abgangCardHtml(a) {
     if (s.kategorie) f.push(['Kategorie', esc(s.kategorie)]);
     if (s.warmG || s.kaltG) f.push(['Gewicht', `${s.warmG ? kg(s.warmG) + ' warm' : ''}${s.warmG && s.kaltG ? ', ' : ''}${s.kaltG ? '<b>' + kg(s.kaltG) + ' kalt</b>' : ''}`]);
     if (klasse(s)) f.push(['Klasse', `<b>${esc(klasse(s))}</b> <span class="muted">(Handelsklasse ${esc(s.hk || '–')}, Fettklasse ${esc(s.fk || '–')})</span>`]);
-    if (s.preisKg) f.push(['Preis netto', `${s.preisKg.toFixed(2).replace('.', ',')} €/kg · Wert ${euro(s.wert)}`]);
+    if (s.preisKg) f.push(['Preis netto', `${s.preisKg.toFixed(2).replace('.', ',')} €/kg${s.wert ? ` · Wert ${euro(s.wert)}` : ''}`]);
     if (s.bruttoKg || s.bruttoWert) f.push(['Preis brutto', `${s.bruttoKg ? s.bruttoKg.toFixed(2).replace('.', ',') + ' €/kg · ' : ''}<b>${euro(s.bruttoWert)}</b>`]);
     if (s.abzuege && s.abzuege.length) f.push(['Abzüge', `<details><summary>${euro(s.abzugSumme)}</summary>${s.abzuege.map(x => `<span class="small">${esc(x.text)}: ${euro(x.wert)}</span>`).join('<br>')}</details>`]);
     if (s.nummer) f.push(['Gutschrift', `Nr. ${esc(s.nummer)}${s.gutschriftDatum ? ' vom ' + fmtDate(s.gutschriftDatum) : ''}${s.tiereAufGutschrift > 1 ? ` (${s.tiereAufGutschrift} Tiere)` : ''}`]);
