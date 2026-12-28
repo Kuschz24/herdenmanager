@@ -200,8 +200,12 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
     }
     if (st.expectedCalving) {
       const vorl = st.vorlaeufig ? ' (noch nicht bestätigt)' : '';
-      push({ kind: 'kalb-vor', date: addDays(st.expectedCalving, -set.kalbVorwarnung), animalId: cow.id,
-        title: `Kalbung in ${set.kalbVorwarnung} Tagen`, detail: `erwartet am ${fmtDate(st.expectedCalving)}${vorl}`, open: false, action: 'kalbung' });
+      const vw = Number(set.kalbVorwarnung);
+      // bleibt bis zum Vortag stehen und zählt herunter; am erwarteten Tag steht die Kalbung selbst da
+      if (vw > 0) push({ kind: 'kalb-vor', date: addDays(st.expectedCalving, -vw), until: addDays(st.expectedCalving, -1), animalId: cow.id,
+        title: `Kalbung in ${vw} ${vw === 1 ? 'Tag' : 'Tagen'}`,
+        titleAt: d => { const n = daysBetween(d, st.expectedCalving); return n === 1 ? 'Kalbung morgen erwartet' : `Kalbung in ${n} Tagen`; },
+        detail: `erwartet am ${fmtDate(st.expectedCalving)}${vorl}`, open: false, action: 'kalbung' });
       push({ kind: 'kalbung', date: st.expectedCalving, animalId: cow.id, title: 'Kalbung erwartet',
         detail: `Belegung vom ${fmtDate(st.lastBel.date)}${vorl}`, open: true, action: 'kalbung' });
     }
