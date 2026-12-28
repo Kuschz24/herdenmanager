@@ -189,7 +189,8 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
     }
     if (!ende && st.nextBrunst) {
       const um = st.status === 'belegt';
-      push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
+      // bleibt vom Vorlauf bis gleich viele Tage nach dem erwarteten Tag täglich stehen (Standard: Tag 19 bis 23)
+      push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), until: addDays(st.nextBrunst, set.brunstVorlauf), animalId: cow.id,
         title: um ? 'Auf Nachstieren achten' : 'Brunst beobachten',
         detail: `Brunst erwartet am ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
     }
