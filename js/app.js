@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.3.0';
+export const APP_VERSION = '4.3.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];

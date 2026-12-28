@@ -189,7 +189,8 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
     }
     if (!ende && st.nextBrunst) {
       const um = st.status === 'belegt';
-      push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), animalId: cow.id,
+      // bleibt vom Vorlauf bis gleich viele Tage nach dem erwarteten Tag täglich stehen (Standard: Tag 19 bis 23)
+      push({ kind: 'brunst', date: addDays(st.nextBrunst, -set.brunstVorlauf), until: addDays(st.nextBrunst, set.brunstVorlauf), animalId: cow.id,
         title: um ? 'Auf Nachstieren achten' : 'Brunst beobachten',
         detail: `Brunst erwartet am ${fmtDate(st.nextBrunst)}`, open: false, action: 'brunst' });
     }
@@ -199,8 +200,12 @@ export function buildTermine(animals, allEvents, set, today = todayIso()) {
     }
     if (st.expectedCalving) {
       const vorl = st.vorlaeufig ? ' (noch nicht bestätigt)' : '';
-      push({ kind: 'kalb-vor', date: addDays(st.expectedCalving, -set.kalbVorwarnung), animalId: cow.id,
-        title: `Kalbung in ${set.kalbVorwarnung} Tagen`, detail: `erwartet am ${fmtDate(st.expectedCalving)}${vorl}`, open: false, action: 'kalbung' });
+      const vw = Number(set.kalbVorwarnung);
+      // bleibt bis zum Vortag stehen und zählt herunter; am erwarteten Tag steht die Kalbung selbst da
+      if (vw > 0) push({ kind: 'kalb-vor', date: addDays(st.expectedCalving, -vw), until: addDays(st.expectedCalving, -1), animalId: cow.id,
+        title: `Kalbung in ${vw} ${vw === 1 ? 'Tag' : 'Tagen'}`,
+        titleAt: d => { const n = daysBetween(d, st.expectedCalving); return n === 1 ? 'Kalbung morgen erwartet' : `Kalbung in ${n} Tagen`; },
+        detail: `erwartet am ${fmtDate(st.expectedCalving)}${vorl}`, open: false, action: 'kalbung' });
       push({ kind: 'kalbung', date: st.expectedCalving, animalId: cow.id, title: 'Kalbung erwartet',
         detail: `Belegung vom ${fmtDate(st.lastBel.date)}${vorl}`, open: true, action: 'kalbung' });
     }
