@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.3.1';
+export const APP_VERSION = '4.3.2';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -401,14 +401,14 @@ function sortByAge(list, order) {
 
 // Sortierung der Tierübersicht. Tiere ohne den jeweiligen Wert stehen hinten (nach Alter, älteste zuerst).
 const TIER_SORT = { alt: 'Älteste zuerst', jung: 'Jüngste zuerst', name: 'Name (A–Z)', kalbung: 'Nächste Kalbung', schlacht: 'Schlachtdatum',
-  termin: 'Nächster Termin', belegt: 'Am längsten belegt' };
+  termin: 'Nächster Termin', belegt: 'Am längsten belegt', belegtKurz: 'Am kürzesten belegt' };
 function sortTiere(list, mode) {
   if (mode === 'alt' || mode === 'jung') return sortByAge(list, mode);
   if (mode === 'name') return sortAnimals(list);
   let key;
   if (mode === 'kalbung') key = a => (a.role === 'kuh' ? stateOf(a).expectedCalving : null);
   else if (mode === 'schlacht') key = a => a.schlachtDatum || null;
-  else if (mode === 'belegt') key = a => { const st = a.role === 'kuh' ? stateOf(a) : null; return st && st.status !== 'offen' && st.lastBel ? st.lastBel.date : null; };
+  else if (mode === 'belegt' || mode === 'belegtKurz') key = a => { const st = a.role === 'kuh' ? stateOf(a) : null; return st && st.status !== 'offen' && st.lastBel ? st.lastBel.date : null; };
   else if (mode === 'termin') {
     const next = {};
     const today = todayIso();
@@ -418,7 +418,8 @@ function sortTiere(list, mode) {
   } else return sortByAge(list, 'alt');
   const k = new Map(list.map(a => [a.id, key(a) || null]));
   const rest = sortByAge(list.filter(a => !k.get(a.id)), 'alt');
-  return list.filter(a => k.get(a.id)).sort((a, b) => k.get(a.id).localeCompare(k.get(b.id))).concat(rest);
+  const dir = mode === 'belegtKurz' ? -1 : 1; // kürzeste Belegung = jüngstes Belegungsdatum zuerst
+  return list.filter(a => k.get(a.id)).sort((a, b) => dir * k.get(a.id).localeCompare(k.get(b.id))).concat(rest);
 }
 
 // Großer Termine-Knopf auf der Startseite: nur die Anzahl (heute, ggf. überfällig), Tipp öffnet die Termine
