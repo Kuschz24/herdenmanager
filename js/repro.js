@@ -143,7 +143,7 @@ export function cowState(cow, animals, allEvents, set, today = todayIso()) {
   return {
     status, failedIds, failedAll, belegungenGesamt: evs.filter(e => e.type === 'belegung' && !e.geschaetzt).length, negTu, lastCalving, calvings, dpp, belegAbDate, zielDate, belegungen, lastBel, tu, tragezeit, intervall,
     expectedCalving, vorlaeufig: status === 'belegt', nextBrunst, zkz, zkzLast: zkz[zkz.length - 1] ?? null, zkzAvg,
-    versuche, versucheAvg: versuche.length ? versuche.reduce((s, x) => s + x, 0) / versuche.length : null,
+    versucheZyklus: belEcht, versuche, versucheAvg: versuche.length ? versuche.reduce((s, x) => s + x, 0) / versuche.length : null,
     fruchtbBehZyklus: fruchtbBeh.filter(e => !lastCalving || e.date > lastCalving).length,
     fruchtbBehGesamt: fruchtbBeh.length
   };

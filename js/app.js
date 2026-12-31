@@ -13,7 +13,7 @@ import { readAbrechnung, klasse } from './abrechnung.js';
 import { makeZip, toCsv, safeName } from './zip.js';
 import { ERNTE_ARTEN, ZUKAUF_ARTEN, VERKAUF_ARTEN, QUALITAET, TYP, FUTTER_DEFAULTS, yearOf, euro, feldListe, ballenPreis, betragOf, futterTitle, felderOf, offenLu, futterTermine, jahresSumme, LISTE_HEAD, listeRows, sortListe } from './futter.js';
 
-export const APP_VERSION = '4.3.2';
+export const APP_VERSION = '4.3.3';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1836,12 +1836,13 @@ function cowStatusBadge(cow) {
 // Status nach dem letzten Ereignis: gekalbt → belegt → trächtig (bzw. nicht belegt nach negativer TU)
 function cowFertBadge(cow) {
   const st = stateOf(cow);
+  const n = st.versucheZyklus; // Belegungsversuche seit der letzten Kalbung, platzsparend vorne im Schild
   // Eigene Farbe: Kuh wird nicht mehr belegt (z. B. aus Altersgründen)
   if (cow.keineBelegung) return badge(`wird nicht mehr belegt${st.expectedCalving ? ' · Kalbung ' + fmtShort(st.expectedCalving) : ''}`, 'b-ende');
   // Rot = belegt, TU offen; grün = trächtig; nach negativer TU kein Belegt-Schild, nur „nicht belegt“
-  if (st.status === 'traechtig') return badge(`trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
-  if (st.status === 'belegt') return badge(`belegt · Tag ${daysBetween(st.lastBel.date, todayIso())} · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
-  if (st.dpp !== null) return badge(`${st.negTu ? 'nicht belegt' : 'gekalbt'} · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
+  if (st.status === 'traechtig') return badge(`${n ? n + '× · ' : ''}trächtig · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-ok');
+  if (st.status === 'belegt') return badge(`${n ? n + '× ' : ''}belegt · Tag ${daysBetween(st.lastBel.date, todayIso())} · Kalbung ${fmtShort(st.expectedCalving)}`, 'b-stop');
+  if (st.dpp !== null) return badge(`${n ? n + '× · ' : ''}${st.negTu ? 'nicht belegt' : 'gekalbt'} · Tag ${st.dpp}`, st.dpp >= settings.belegAb ? 'b-warn' : 'b-arch');
   return '';
 }
 
